@@ -1,0 +1,1168 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ева — монитор и управление</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", Arial, sans-serif; background: #0f1218; color: #e6e9ef; }
+  header { padding: 12px 20px; background: #161c26; border-bottom: 1px solid #24304a; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 20px; font-weight: 600; }
+  header .sub { color: #8fa3c0; font-size: 13px; }
+  header .author { color: #9fc0ff; font-size: 13px; margin-left: auto; }
+  nav { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px 20px 0; max-width: 1180px; margin: 0 auto; }
+  nav button.tab { padding: 9px 14px; border-radius: 8px 8px 0 0; border: 1px solid #24304a; border-bottom: none; background: #131924; color: #c8d3e3; cursor: pointer; font-size: 14px; }
+  nav button.tab.active { background: #1f2a3c; color: #fff; border-color: #3f6ee6; font-weight: 600; }
+  main { max-width: 1180px; margin: 0 auto; padding: 14px 20px 20px; }
+  .layout { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; align-items: start; }
+  section { background: #161c26; border: 1px solid #24304a; border-radius: 10px; padding: 14px; }
+  section.wide { grid-column: 1 / -1; }
+  section h2 { margin: 0 0 10px; font-size: 15px; color: #9fc0ff; font-weight: 600; }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+  input[type=text], input[type=password], select, textarea { flex: 1; min-width: 120px; padding: 8px 10px; border-radius: 8px; border: 1px solid #2c3b5a; background: #0f141d; color: #e6e9ef; font-size: 14px; font-family: inherit; }
+  textarea { min-height: 60px; resize: vertical; }
+  button { padding: 8px 12px; border-radius: 8px; border: 1px solid #2c3b5a; background: #1f2a3c; color: #e6e9ef; cursor: pointer; font-size: 14px; }
+  button:hover { background: #2a3a55; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.primary { background: #2d5bd3; border-color: #3f6ee6; }
+  button.primary:hover { background: #3a6ae6; }
+  button.on { background: #1f6f43; border-color: #2e9d61; }
+  button.off { background: #6f2a2a; border-color: #a03d3d; }
+  .grid6 { display: grid; grid-template-columns: repeat(3, 64px); gap: 6px; justify-content: center; }
+  .grid6 button { width: 64px; height: 44px; font-size: 18px; }
+  table.st { width: 100%; border-collapse: collapse; font-size: 14px; }
+  table.st td { padding: 4px 2px; border-bottom: 1px solid #1f2a3c; }
+  table.st td:first-child { color: #8fa3c0; width: 52%; }
+  .ok { color: #58d68d; }
+  .bad { color: #ec7063; }
+  .reply { margin-top: 8px; padding: 10px; background: #0f141d; border-radius: 8px; min-height: 22px; white-space: pre-wrap; }
+  .hint { color: #8fa3c0; font-size: 12px; margin-top: 4px; }
+  .banner { padding: 10px 12px; border-radius: 8px; background: #0f141d; border: 1px solid #24304a; margin-top: 8px; font-size: 14px; }
+  .pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; color: #0f1218; }
+  .pill.idle { background: #8fa3c0; }
+  .pill.receiving { background: #5dade2; }
+  .pill.thinking { background: #f5b041; }
+  .pill.speaking { background: #48c9b0; }
+  .pill.done { background: #58d68d; }
+  .pill.ignored { background: #7f8c8d; }
+  .fold-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  .fold-body { display: none; margin-bottom: 14px; }
+  .fold-body.open { display: block; }
+  table.log { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.log th { text-align: left; color: #8fa3c0; font-weight: 500; padding: 6px; border-bottom: 1px solid #24304a; }
+  table.log td { padding: 6px; border-bottom: 1px solid #1c2637; vertical-align: top; }
+  table.log td.t { white-space: nowrap; color: #9fb3cc; width: 68px; }
+  table.log td.src { white-space: nowrap; color: #7f93ad; width: 92px; }
+  .scroll { max-height: 420px; overflow: auto; }
+  input[type=range] { flex: 1; }
+  table.simple { width: 100%; border-collapse: collapse; font-size: 14px; }
+  table.simple td, table.simple th { padding: 6px 4px; border-bottom: 1px solid #1c2637; text-align: left; }
+  table.simple th { color: #8fa3c0; font-weight: 500; }
+  pre.diagram { background: #0f141d; border: 1px solid #24304a; border-radius: 8px; padding: 12px; font-size: 13px; overflow-x: auto; line-height: 1.45; color: #cfe0f5; }
+  .screen-row { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start; }
+  .unit-wrap { display: flex; flex-direction: column; gap: 6px; }
+  .unit-cap { color: #8fa3c0; font-size: 12px; text-align: center; }
+  .cam-frame { width: 50mm; height: 50mm; background: #05070b; border: 1px solid #2c3b5a; border-radius: 8px; overflow: hidden; display: flex; align-items: center; justify-content: center; position: relative; }
+  .cam-frame img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .cam-off { color: #8fa3c0; font-size: 12px; padding: 8px; text-align: center; }
+  .lcd { width: 50mm; height: 50mm; background: #0a0c14; border: 1px solid #2c3b5a; border-radius: 8px; padding: 7px; display: flex; flex-direction: column; overflow: hidden; font-family: Consolas, "Courier New", monospace; }
+  .lcd-clock { text-align: center; font-size: 19px; color: #aac3dc; line-height: 1.05; letter-spacing: 1px; }
+  .lcd-state { text-align: center; font-size: 14px; font-weight: 700; color: #ffffff; margin-top: 5px; letter-spacing: 0.5px; }
+  .lcd-sep { height: 1px; background: #323c50; margin: 5px 0; }
+  .lcd-user { color: #78aaff; font-size: 10.5px; line-height: 1.25; max-height: 2.6em; overflow: hidden; }
+  .lcd-reply { color: #ebebeb; font-size: 10.5px; line-height: 1.25; overflow: hidden; flex: 1; white-space: pre-wrap; }
+  .lcd-media { display: none; flex: 1; min-height: 0; align-items: center; justify-content: center; background: #000; border-radius: 5px; overflow: hidden; margin: 2px 0; }
+  .lcd-media img, .lcd-media video { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; display: none; }
+  .lcd-media { cursor: zoom-in; }
+  .lcd-full { display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.96); z-index: 9999; align-items: center; justify-content: center; cursor: zoom-out; }
+  .lcd-full.open { display: flex; }
+  .lcd-full img, .lcd-full video { max-width: 100vw; max-height: 100vh; width: auto; height: auto; object-fit: contain; display: none; }
+  .lcd-full-hint { position: absolute; top: 10px; right: 16px; color: #9fc0ff; font-size: 13px; opacity: 0.8; }
+  .tm-unit { flex: 1 1 340px; min-width: 260px; max-width: 640px; }
+  .tm { height: 50mm; background: #0a0c14; border: 1px solid #2c3b5a; border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; overflow: hidden; font-family: Consolas, "Courier New", monospace; }
+  .tm-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: #9fc0ff; font-size: 12px; font-weight: 600; border-bottom: 1px solid #323c50; padding-bottom: 3px; margin-bottom: 4px; flex: 0 0 auto; }
+  .tm-head button { padding: 2px 8px; font-size: 11px; border-radius: 6px; }
+  .tm-body { flex: 1; overflow-y: auto; font-size: 11px; line-height: 1.3; }
+  .tm-entry { margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px solid #1c2637; }
+  .tm-time { color: #8fa3c0; }
+  .tm-q { color: #78aaff; }
+  .tm-a { color: #ebebeb; white-space: pre-wrap; }
+  .tm-links { margin: 3px 0 0; padding-left: 16px; }
+  .tm-links li { margin: 1px 0; overflow-wrap: anywhere; }
+  .tm-links a { color: #9fc0ff; }
+  .tm-empty { color: #8fa3c0; }
+  h3 { font-size: 14px; margin: 14px 0 6px; color: #cfe0f5; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Ева</h1>
+  <span class="sub" id="hdr-sub">монитор и управление · Windows 10 - Версия V…</span>
+  <span class="author">Автор: Брыков Владимир · rw6hhl</span>
+</header>
+<nav id="tabs">
+  <button class="tab active" data-panel="p-monitor">Монитор запросов</button>
+  <button class="tab" data-panel="p-cam">Камера</button>
+  <button class="tab" data-panel="p-voice">Голос и пробуждение</button>
+  <button class="tab" data-panel="p-qa">Словарь вопросов и ответов</button>
+  <button class="tab" data-panel="p-answers">Редактирование ответов</button>
+  <button class="tab" data-panel="p-unknown">Непонятные вопросы</button>
+  <button class="tab" data-panel="p-plugs">Умные розетки</button>
+  <button class="tab" data-panel="p-text">Проверка текстом</button>
+  <button class="tab" data-panel="p-desc">Описание программы</button>
+</nav>
+<main>
+  <section style="margin-bottom:14px">
+    <h2>Главный экран</h2>
+    <div class="screen-row">
+      <div class="unit-wrap">
+        <div class="cam-frame">
+          <img id="cam-img" alt="Камера" style="display:none">
+          <div id="cam-off" class="cam-off">Камера недоступна</div>
+        </div>
+        <div class="unit-cap">Камера · 50×50 мм</div>
+      </div>
+      <div class="unit-wrap">
+        <div class="lcd">
+          <div class="lcd-clock" id="lcd-clock">--:--</div>
+          <div class="lcd-state" id="lcd-state">ЖДУ КОМАНДУ</div>
+          <div class="lcd-sep"></div>
+          <div class="lcd-user" id="lcd-user"></div>
+          <div class="lcd-media" id="lcd-media"><img id="lcd-img" alt=""><video id="lcd-vid" playsinline muted autoplay loop></video></div>
+          <div class="lcd-reply" id="lcd-reply"></div>
+        </div>
+        <div class="unit-cap">Ответы (как на LCD) · 50×50 мм</div>
+      </div>
+      <div class="unit-wrap tm-unit">
+        <div class="tm" id="tm">
+          <div class="tm-head"><span>Монитор вывода текстовых запросов</span><span style="display:flex;align-items:center;gap:6px"><span id="tm-count" class="hint" style="font-weight:400"></span><button id="tm-clear" title="Очистить окно монитора вывода текстовых запросов">Очистить</button></span></div>
+          <div class="tm-body" id="tm-body"><div class="tm-empty">Текстовых запросов пока не было.</div></div>
+        </div>
+        <div class="unit-cap">Монитор вывода текстовых запросов</div>
+      </div>
+    </div>
+  </section>
+  <div class="fold-bar">
+    <button class="fold-toggle" data-fold="fold-vol">Громкость (усиление PCM в прошивке)</button>
+    <span class="hint">нажмите, чтобы показать или скрыть блок</span>
+  </div>
+
+  <div id="fold-vol" class="fold-body">
+    <section>
+      <h2>Громкость (усиление PCM в прошивке)</h2>
+      <div class="row">
+        <input type="range" id="vol" min="100" max="400" step="10" value="200">
+        <span id="vol-val" style="min-width:128px">200% (×2.0)</span>
+        <button class="primary" id="vol-apply">Применить</button>
+      </div>
+      <div class="hint">100% — без усиления, 400% — усиление ×4 (возможно искажение). Значение хранится в NVS платы и в config.json.</div>
+      <div class="hint" style="margin-top:8px">Светодиод: синий — услышала слово «Ева» (слушаю), оранжевый — готовит ответ, зелёный — отвечает / выполняет, красный — нет связи, выключен — ожидание.</div>
+    </section>
+  </div>
+
+  <div class="panel active" id="p-monitor" style="margin-top:14px">
+    <section>
+      <h2>Монитор запросов</h2>
+      <div class="row">
+        <button id="mon-clear">Очистить монитор</button>
+        <button id="srv-restart">Перегрузить сервер</button>
+        <span class="hint" id="mon-count"></span>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <b>Приём запросов:</b>
+        <button class="mode-btn" id="mode-esp32" data-mode="esp32">ESP32</button>
+        <button class="mode-btn" id="mode-pc" data-mode="pc">Компьютер</button>
+        <span class="hint" id="mode-hint">ESP32 — микрофон и динамик платы; Компьютер — микрофон и динамик компьютера.</span>
+      </div>
+      <div class="scroll">
+        <table class="log">
+          <thead><tr><th>Время</th><th>Источник</th><th>Расшифровка запроса</th><th>Статус</th><th>Ответ</th><th>Время, мс</th></tr></thead>
+          <tbody id="log-body"><tr><td colspan="6" class="hint">Запросов ещё не было.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <div class="panel" id="p-cam" style="margin-top:14px">
+    <section>
+      <h2>Камера (MG90S)</h2>
+      <div class="grid6">
+        <span></span><button data-move="up">▲</button><span></span>
+        <button data-move="left">◀</button><button data-move="center">•</button><button data-move="right">▶</button>
+        <span></span><button data-move="down">▼</button><span></span>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <span>Поворот: <b id="pan">90</b>°</span>
+        <span>Наклон: <b id="tilt">90</b>°</span>
+      </div>
+      <div class="hint">Голосом: «Ева, поверни камеру налево / направо / вверх / вниз / в центр».</div>
+    </section>
+  </div>
+
+  <div class="panel" id="p-voice" style="margin-top:14px">
+    <section>
+      <h2>Синтезатор голоса и слово пробуждения</h2>
+      <h3>Голос</h3>
+      <div class="row">
+        <select id="v-engine" style="max-width:340px" disabled>
+          <option value="silero">Silero TTS v5 (5 голосов)</option>
+          <option value="piper">Piper (лёгкий, без torch)</option>
+        </select>
+        <select id="v-voice" style="max-width:340px"></select>
+        <button class="primary" id="v-apply">Применить голос</button>
+      </div>
+      <div class="hint" id="v-cur">Текущий голос: —</div>
+      <div class="reply" id="v-msg"></div>
+      <div class="hint">«Женский / Мужской» выбирается выбором голоса в списке. Для Silero переключение мгновенное (голоса aidar, eugene — мужские; kseniya, xenia, baya — женские). Для Piper нужны скачанные модели в <code>server/models/piper</code> (сейчас irina).</div>
+      <h3 style="margin-top:16px">Слово пробуждения</h3>
+      <div class="row">
+        <input type="text" id="w-word" maxlength="40" placeholder="Например: Ева" style="max-width:260px">
+        <button class="primary" id="w-save">Сохранить слово</button>
+      </div>
+      <div class="row">
+        <span class="hint">Быстрый выбор:</span>
+        <button data-wake="Ева">Ева</button>
+        <button data-wake="Аврора">Аврора</button>
+        <button data-wake="Робот">Робот</button>
+        <button data-wake="Ксения">Ксения</button>
+      </div>
+      <div class="reply" id="w-msg"></div>
+      <div class="hint">Слово пробуждения распознаётся сервером по тексту речи (GigaAM). На плате прошивка не меняется. После смены скажите новое слово — «Ева» должна отозваться «Слушаю».</div>
+    </section>
+    <section style="margin-top:14px">
+      <h2>Люди (до 10)</h2>
+      <div class="row">
+        <button class="primary" id="pl-enroll">Знакомство с Евой</button>
+        <span class="hint">Ева спросит: «Давайте знакомиться! Меня зовут Ева. А как зовут вас?» — ответьте голосом, назвав имя.</span>
+      </div>
+      <div class="row">
+        <input type="text" id="pl-name" maxlength="30" placeholder="Имя (добавить вручную, без голоса)" style="max-width:300px">
+        <button id="pl-add">Добавить имя</button>
+      </div>
+      <table class="simple">
+        <thead><tr><th>Имя</th><th>Голос</th><th>Текущий</th><th></th></tr></thead>
+        <tbody id="pl-body"><tr><td colspan="4" class="hint">Людей пока нет.</td></tr></tbody>
+      </table>
+      <div class="reply" id="pl-msg"></div>
+      <div class="hint">Переключение голосом: «Ева, здравствуй, я Владимир» или «Ева, здравствуй, я Ольга» — Ева ответит «Здравствуйте, Владимир!» и дальше будет добавлять имя текущего человека в ответы. Обученные люди узнаются по голосу. Порог распознавания: <span id="pl-thr">—</span>.</div>
+    </section>
+  </div>
+
+  <div class="panel" id="p-qa" style="margin-top:14px">
+    <section>
+      <h2>Словарь вопросов и ответов</h2>
+      <div class="hint">Если расшифрованный запрос совпадает с вопросом (без учёта регистра и знаков), «Ева» ответит текстом из словаря, не обращаясь к нейросети. Через запятую можно указать варианты вопроса. В поле «Ответ» тоже можно записать несколько вариантов через запятую — Ева будет выбирать их случайно и не повторит один и тот же два раза подряд.</div>
+      <table class="simple" style="margin-top:10px">
+        <thead><tr><th>Вопрос</th><th>Ответ</th><th>Варианты</th><th></th></tr></thead>
+        <tbody id="qa-body"><tr><td colspan="4" class="hint">Словарь пуст.</td></tr></tbody>
+      </table>
+      <h3>Добавить или изменить</h3>
+      <input type="hidden" id="qa-id">
+      <div class="row"><input type="text" id="qa-q" placeholder="Вопрос (например: как тебя зовут)"></div>
+      <div class="row"><textarea id="qa-a" placeholder="Ответ (например: Меня зовут Ева, Я Ева и помогаю вам дома.) — несколько вариантов через запятую"></textarea></div>
+      <div class="row"><input type="text" id="qa-al" placeholder="Варианты через запятую (необязательно)"></div>
+      <div class="row">
+        <button class="primary" id="qa-save">Сохранить</button>
+        <button id="qa-apply" style="background:#1f6f43; border-color:#2e9d61" title="Сохранить изменения словаря и применить их к ответам Евы">Применить</button>
+        <button id="qa-reset">Новая запись</button>
+        <span class="hint" id="qa-msg"></span>
+      </div>
+      <div class="hint">«Сохранить» — добавить или изменить запись выше. «Применить» — сохранить текущую запись и сразу использовать словарь в ответах Евы. Удаление и кнопка «В словарь» во вкладке «Непонятные вопросы» также вступают в силу сразу.</div>
+    </section>
+  </div>
+
+  <div class="panel" id="p-answers" style="margin-top:14px">
+    <section>
+      <h2>Редактирование ответов на заданные вопросы</h2>
+      <div class="hint">Ниже — последние вопросы из журнала и ответы, которые дала Ева. Исправьте ответ в поле «Исправленный ответ» и нажмите «Сохранить» — вопрос с правильным ответом попадёт в словарь, и в следующий раз Ева ответит по словарю без нейросети. Неправильный ответ после этого исключён.</div>
+      <div class="scroll" style="max-height:520px; margin-top:8px">
+        <table class="log">
+          <thead><tr><th>Время</th><th>Источник</th><th>Вопрос</th><th>Ответ Евы</th><th>Исправленный ответ</th><th></th></tr></thead>
+          <tbody id="ans-body"><tr><td colspan="6" class="hint">Вопросов ещё не было.</td></tr></tbody>
+        </table>
+      </div>
+      <div class="reply" id="ans-msg"></div>
+      <div class="hint">Записи словаря и файлы вопросов: <code>qa.json</code> (вопросы и ответы) и <code>unknown.json</code> (непонятные вопросы) в папке <code>server</code>.</div>
+    </section>
+  </div>
+
+  <div class="panel" id="p-unknown" style="margin-top:14px">
+    <section>
+      <h2>Непонятные вопросы</h2>
+      <div class="row">
+        <button id="unk-clear">Очистить список</button>
+        <span class="hint" id="unk-count"></span>
+      </div>
+      <div class="hint">Сюда попадают вопросы, на которые Ева ответила «не знаю» или не нашла ответа. Впишите правильный ответ и нажмите «В словарь» — вопрос уйдёт из этого списка и появится в словаре. Хранение: <code>unknown.json</code> (непонятные вопросы) и <code>qa.json</code> (словарь) в папке <code>server</code>.</div>
+      <table class="simple" style="margin-top:8px">
+        <thead><tr><th>Вопрос</th><th>Раз</th><th>Последний раз</th><th>Правильный ответ</th><th></th></tr></thead>
+        <tbody id="unk-body"><tr><td colspan="5" class="hint">Непонятных вопросов пока нет.</td></tr></tbody>
+      </table>
+      <div class="reply" id="unk-msg"></div>
+    </section>
+  </div>
+
+  <div class="panel" id="p-plugs" style="margin-top:14px">
+    <section>
+      <h2>Умные розетки</h2>
+      <div class="row">
+        <button class="primary" id="plug-find">Найти розетку</button>
+        <span class="hint" id="plug-find-hint">Нажмите и удерживайте кнопку на розетке (мигает индикатор), затем нажмите «Найти розетку» — устройство ответит в сети и появится в списке найденных.</span>
+      </div>
+      <div class="reply" id="plug-find-msg" style="display:none"></div>
+      <table class="simple" id="plugs-table">
+        <tbody id="plugs-body"><tr><td class="hint">Розетки не добавлены.</td></tr></tbody>
+      </table>
+      <h3>Добавить розетку</h3>
+      <div class="row">
+        <input type="text" id="p-name" placeholder="Название (например: Люстра)" style="max-width:180px">
+        <select id="p-type" style="max-width:140px">
+          <option value="virtual">virtual (тест)</option>
+          <option value="tasmota">tasmota (HTTP)</option>
+          <option value="tuya">tuya (local)</option>
+        </select>
+        <input type="text" id="p-host" placeholder="IP (Tasmota / Tuya)" style="max-width:170px">
+        <input type="text" id="p-id" placeholder="device_id (Tuya)" style="max-width:180px">
+        <input type="text" id="p-key" placeholder="local_key (Tuya)" style="max-width:230px">
+        <input type="text" id="p-ver" placeholder="версия Tuya (3.3)" value="3.3" style="max-width:110px">
+        <button class="primary" id="p-add">Добавить розетку</button>
+      </div>
+      <div class="hint">Tasmota: имя и IP (локальная сеть). Tuya/Smart Life: имя, IP, device_id, local_key (из личного кабинета Tuya IoT Platform). «virtual» — тестовая. Голосом: «Ева, включи розетку Люстра», «Ева, выключи люстру», «Ева, какие розетки включены».</div>
+      <div class="reply" id="p-msg"></div>
+    </section>
+  </div>
+
+  <div class="panel" id="p-text" style="margin-top:14px">
+    <section>
+      <h2>Проверка текстом</h2>
+      <div class="row">
+        <input type="text" id="q" placeholder="Например: который час? / включи розетку Люстра" autocomplete="off">
+        <button class="primary" id="send">Спросить</button>
+      </div>
+      <div class="reply" id="reply">Ответ появится здесь.</div>
+      <div class="hint">Тот же путь, что и голосом, только текст вводится здесь; в мониторе источник будет «веб-панель».</div>
+    </section>
+  </div>
+
+  <div class="panel" id="p-desc" style="margin-top:14px">
+    <section>
+      <h2>Описание программы</h2>
+      <div class="hint" style="font-size:13px; line-height:1.5">
+        «Ева» — домашний голосовой помощник: плата <b>ESP32-S3</b> слушает, говорит, мигает светодиодом и поворачивает камеру; сервер на компьютере (Windows 10) распознаёт речь (<b>GigaAM v3</b>), отвечает через локальную модель <b>Ollama</b>, синтезирует голос (<b>Silero TTS v5</b>, голос kseniya; альтернатива — <b>Piper</b>), смотрит камерой (vision-модель <b>moondream</b>), управляет умными розетками и ведёт журнал запросов. Вся обработка — в домашней сети, без облака.
+      </div>
+
+      <h3>Схема подключения ESP32-S3, микрофона INMP441 и усилителя MAX98357A</h3>
+<pre class="diagram">
+                     ESP32-S3 (YD-ESP32-S3 N16R8, 16 МБ Flash, 8 МБ PSRAM)
+ ---------------------------------------------------------------------------------------
+ INMP441 (микрофон, I2S, 3,3 В)              MAX98357A (усилитель, I2S, 5 В) + динамик
+   VDD  ─── 3V3                                VIN  ─── 5V (отдельная линия питания)
+   GND  ─── GND                                GND  ─── GND (общий)
+   L/R  ─── GND (канал LEFT)                   GAIN ── не подключать (макс. 9 дБ) или
+   SCK  ─── GPIO1  (общий BCLK)                      к VIN через 82 кОм (макс. громкость)
+   WS   ─── GPIO2  (общий WS/LRC)              BCLK ─── GPIO1  (общий BCLK)
+   SD   ─── GPIO38 (данные микрофона)          LRC  ─── GPIO2  (общий WS)
+                                               DIN  ─── GPIO39 (данные на усилитель)
+   Шина I2S общая, 16 кГц, full-duplex (одна пара BCLK/WS для микрофона и усилителя).
+   Динамик 4–8 Ом, 3 Вт — к выходам + / − MAX98357A.
+ ---------------------------------------------------------------------------------------
+ Светодиод WS2812 на плате  ── GPIO48 (перемычка RGB на плате должна быть замкнута)
+ Серво MG90S «поворот»      ── сигнал (оранжевый) GPIO4
+ Серво MG90S «наклон»       ── сигнал (оранжевый) GPIO5
+   Серво питание: красный +5 В от отдельного блока питания 5 В / 2 А, коричневый GND — общий с ESP32.
+ ---------------------------------------------------------------------------------------
+ Питание: ESP32-S3 — USB 5 В (для вывода 5V на плате замкнута перемычка IN-OUT).
+ Дисплей в прошивке не используется (исключён из проекта).
+</pre>
+
+      <h3>Шаговые двигатели камеры</h3>
+      <div class="hint" style="font-size:13px; line-height:1.55">
+        В корпусе камеры установлены шаговые двигатели типа <b>28BYJ-48</b> (маркировка на фото W-24BYJ…, 5 В): униполярные, 4 фазы + общий вывод (5 проводов), со встроенным редуктором.
+        Драйвер <b>A4988</b> для них не подходит (он рассчитан на биполярные двигатели) и <b>исключён из проекта</b>; в текущей прошивке <b>V1.2</b> сервоприводы MG90S управляются напрямую ШИМ от ESP32 (GPIO4/GPIO5).
+        Если всё же использовать родные шаговики 28BYJ-48, нужны драйверы <b>ULN2003A</b> (по одному на двигатель, 4 GPIO на двигатель):
+      </div>
+<pre class="diagram">
+ 28BYJ-48 (5 проводов: оранжевый, жёлтый, розовый, синий, красный) ── к плате ULN2003A
+ Плата ULN2003A:  IN1 ─ GPIO, IN2 ─ GPIO, IN3 ─ GPIO, IN4 ─ GPIO,  +5V ─ 5 В (2–3 А), GND ─ общий
+                   (красный провод двигателя — на +5V, фазы — на IN1..IN4)
+ Питание двигателей и ESP32 — общая земля; 5 В двигателей от отдельного блока питания.
+</pre>
+
+      <h3>Протокол связи с сервером</h3>
+      <div class="hint" style="font-size:13px; line-height:1.55">
+        Плата подключается по Wi-Fi к серверу: <b>ws://IP-компьютера:8765</b> (текст JSON + бинарные кадры PCM).
+        Микрофон → сервер: PCM s16le, 16 кГц, моно. Сервер → усилитель: PCM s16le 16 кГц (ответ голосом с усилением).
+        Команды: <code>state</code> (idle/listening/thinking/speaking → цвет светодиода), <code>text</code>, <code>servo</code>, <code>led</code>, <code>volume</code> (100–400 %), <code>tts_start/tts_end</code>.
+      </div>
+    </section>
+  </div>
+</main>
+<div class="lcd-full" id="lcd-full" title="Нажмите, чтобы закрыть">
+  <img id="lcd-full-img" alt="Изображение из ответа Евы">
+  <video id="lcd-full-vid" playsinline autoplay loop></video>
+  <span class="lcd-full-hint">Нажмите в любом месте или Esc — закрыть</span>
+</div>
+<script>
+let pan = 90, tilt = 90, volDragging = false, qaEditId = null;
+
+async function getJSON(url, opts) { const r = await fetch(url, opts); return await r.json(); }
+function setText(id, text, cls) { const el = document.getElementById(id); if (!el) return; el.textContent = text; el.className = cls || ""; }
+function esc(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+function escAttr(s) { return esc(s).replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
+
+document.querySelectorAll("#tabs .tab").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll("#tabs .tab").forEach(x => x.classList.remove("active"));
+  document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+  b.classList.add("active");
+  const p = document.getElementById(b.dataset.panel);
+  if (p) p.classList.add("active");
+}));
+
+function statusLabel(st) {
+  const map = {receiving: "Запрос получен", thinking: "Идёт подготовка ответа", speaking: "Ева отвечает", done: "Запрос выполнен", ignored: "Пропущен"};
+  return '<span class="pill ' + st + '">' + (map[st] || st) + '</span>';
+}
+
+function renderRequests(list) {
+  const body = document.getElementById("log-body");
+  const cnt = document.getElementById("mon-count");
+  if (!list || !list.length) {
+    body.innerHTML = '<tr><td colspan="6" class="hint">Запросов ещё не было.</td></tr>';
+    cnt.textContent = "";
+    return;
+  }
+  cnt.textContent = "Записей: " + list.length;
+  body.innerHTML = list.map(e => {
+    const actions = (e.actions && e.actions.length) ? ('<div class="hint">действия: ' + esc(JSON.stringify(e.actions)) + '</div>') : "";
+    return "<tr>" +
+      '<td class="t">' + esc(e.time) + "</td>" +
+      '<td class="src">' + esc(e.source) + "</td>" +
+      "<td>" + esc(e.text || e.raw) + "</td>" +
+      "<td>" + statusLabel(e.status) + "</td>" +
+      "<td>" + esc(e.reply) + actions + "</td>" +
+      '<td class="t">' + (e.duration_ms != null ? e.duration_ms : "") + "</td>" +
+      "</tr>";
+    }).join("");
+}
+
+function renderTextMonitor(list) {
+  const body = document.getElementById("tm-body");
+  if (!body) return;
+  const clearedAt = parseFloat(localStorage.getItem("eva_tm_cleared") || "0") || 0;
+  const src = (list || []).filter(e => ((e.source || "") === "веб-панель" || (e.links && e.links.length)) && (e.ts || 0) > clearedAt);
+  const cnt = document.getElementById("tm-count");
+  if (cnt) cnt.textContent = src.length ? ("запросов: " + src.length) : "";
+  const sig = src.map(e => e.id + "|" + (e.status || "") + "|" + ((e.links || []).length) + "|" + (e.reply || "").length).join("~");
+  if (window.__tmSig === sig) return;
+  window.__tmSig = sig;
+  if (!src.length) {
+    body.innerHTML = '<div class="tm-empty">Текстовых запросов пока не было.</div>';
+    return;
+  }
+  body.innerHTML = src.slice(0, 20).map(e => {
+    const links = e.links || [];
+    let linksHtml = "";
+    if (links.length) {
+      linksHtml = '<ol class="tm-links">' + links.map(l => {
+        const url = l.url || "";
+        const page = l.page || "";
+        const title = l.title || "";
+        let h = "";
+        if (title && title !== url) h += "<b>" + esc(title) + "</b><br>";
+        h += '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(url) + "</a>";
+        if (page) h += ' · <a href="' + esc(page) + '" target="_blank" rel="noopener" title="страница файла на Викискладе">стр.</a>';
+        return '<li title="' + escAttr(l.snippet || l.title || "") + '">' + h + "</li>";
+      }).join("") + "</ol>";
+    }
+    const reply = e.reply || ((e.status === "thinking" || e.status === "receiving") ? "…" : "");
+    return '<div class="tm-entry">' +
+      '<div><span class="tm-time">' + esc(e.time || "") + '</span> <span class="tm-q">ВЫ: ' + esc(e.text || e.raw || "") + "</span></div>" +
+      '<div class="tm-a">ЕВА: ' + esc(reply) + "</div>" +
+      linksHtml + "</div>";
+  }).join("");
+}
+
+document.getElementById("tm-clear").addEventListener("click", () => {
+  localStorage.setItem("eva_tm_cleared", String(Date.now() / 1000));
+  window.__tmSig = null;
+  refresh();
+});
+
+function plugStateHtml(p) {
+  if (p.state === true) return '<span class="ok">включена</span>';
+  if (p.state === false) return '<span class="bad">выключена</span>';
+  return '<span class="hint">нет связи / неизвестно</span>';
+}
+
+function renderPlugs(list) {
+  const body = document.getElementById("plugs-body");
+  if (!list || !list.length) { body.innerHTML = '<tr><td class="hint">Розетки не добавлены.</td></tr>'; return; }
+  body.innerHTML = list.map(p => {
+    const typeName = p.type === "tuya" ? "Tuya" : (p.type === "tasmota" ? "Tasmota" : "virtual");
+    const host = p.type === "tuya" ? (p.ip || "") : (p.host || "");
+    return "<tr><td><b>" + esc(p.name) + "</b><div class='hint'>" + typeName + (host ? " · " + esc(host) : "") + "</div></td>" +
+      "<td>" + plugStateHtml(p) + "</td>" +
+      "<td style='white-space:nowrap'>" +
+      "<button class='on' data-turn='on' data-id='" + esc(p.id) + "'>Вкл</button> " +
+      "<button class='off' data-turn='off' data-id='" + esc(p.id) + "'>Выкл</button> " +
+      "<button data-remove='" + esc(p.id) + "'>Удалить</button></td></tr>";
+  }).join("");
+  body.querySelectorAll("[data-turn]").forEach(b => b.addEventListener("click", async () => {
+    await getJSON("/api/plugs/turn?id=" + encodeURIComponent(b.dataset.id) + "&on=" + (b.dataset.turn === "on" ? 1 : 0));
+    refresh();
+  }));
+  body.querySelectorAll("[data-remove]").forEach(b => b.addEventListener("click", async () => {
+    await getJSON("/api/plugs/remove?id=" + encodeURIComponent(b.dataset.remove));
+    refresh();
+  }));
+}
+
+function renderDiscovered(list) {
+  const body = document.getElementById("plugs-body");
+  if (!body || !list || !list.length) return;
+  const rows = list.map(f => "<tr><td><b>" + esc(f.label || "Розетка") + "</b><div class='hint'>" + esc(f.source || "") + " · " + esc(f.ip || "") + "</div></td>" +
+    "<td>" + (f.known ? '<span class="hint">уже в списке</span>' : '<span class="ok">найдена</span>') + "</td>" +
+    "<td><button data-add-found='" + esc(f.ip) + "'>Добавить</button></td></tr>").join("");
+  body.innerHTML = rows + body.innerHTML;
+  body.querySelectorAll("[data-add-found]").forEach(b => b.addEventListener("click", () => {
+    const f = (window.__found || []).find(x => x.ip === b.dataset.addFound) || {};
+    const isTuya = (f.source || "").toLowerCase() === "tuya";
+    document.getElementById("p-type").value = isTuya ? "tuya" : "tasmota";
+    document.getElementById("p-host").value = b.dataset.addFound;
+    document.getElementById("p-name").value = f.label || ("Розетка " + b.dataset.addFound);
+    document.getElementById("p-id").value = f.device_id || "";
+    document.getElementById("p-ver").value = f.version || "3.3";
+    document.getElementById("p-msg").textContent = isTuya
+      ? "Найдена Tuya-розетка: введите local_key из Tuya IoT Platform и нажмите «Добавить розетку»."
+      : "Проверьте тип (Tasmota/Tuya) и нажмите «Добавить розетку».";
+  }));
+}
+
+document.getElementById("plug-find").addEventListener("click", async () => {
+  const btn = document.getElementById("plug-find");
+  const msg = document.getElementById("plug-find-msg");
+  msg.style.display = "block";
+  msg.textContent = "Ищу розетки в сети (SSDP, mDNS, Tuya, порт 80)… до 15 секунд.";
+  btn.disabled = true;
+  try {
+    const d = await getJSON("/api/plugs/discover");
+    const list = d.found || [];
+    window.__found = list;
+    if (!list.length) {
+      msg.textContent = "Розетки не найдены. Проверьте, что розетка в той же Wi-Fi сети и кнопка на ней нажата (индикатор мигает), затем повторите поиск.";
+    } else {
+      msg.textContent = "Найдено: " + list.length + ". Нажмите «Добавить» у нужной розетки и заполните поля.";
+    }
+    refresh();
+  } catch (e) {
+    msg.textContent = "Ошибка поиска: " + e;
+  }
+  btn.disabled = false;
+});
+
+function applyUi(ui) {
+  if (!ui || !ui.seq || ui.seq === window.__uiSeq) return;
+  window.__uiSeq = ui.seq;
+  if (ui.tab) {
+    const tab = document.querySelector('#tabs .tab[data-panel="' + ui.tab + '"]');
+    if (tab) {
+      tab.click();
+      if (tab.scrollIntoView) tab.scrollIntoView({behavior: "smooth", block: "nearest"});
+    } else if (typeof ui.tab === "string" && ui.tab.indexOf("p-") === 0) {
+      document.querySelectorAll("#tabs .tab").forEach(x => x.classList.remove("active"));
+      document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+      const panel = document.getElementById(ui.tab);
+      if (panel) panel.classList.add("active");
+    }
+  }
+  if (ui.fold) {
+    const el = document.getElementById(ui.fold);
+    if (el && !el.classList.contains("open")) {
+      el.classList.add("open");
+      const btn = document.querySelector('.fold-toggle[data-fold="' + ui.fold + '"]');
+      if (btn) btn.classList.add("primary");
+    }
+    if (el) el.scrollIntoView({behavior: "smooth", block: "start"});
+  }
+}
+
+function applyUiClick(uc) {
+  if (!uc || !uc.id) return;
+  const token = String(uc.token || uc.seq || "");
+  if (!token) return;
+  const seen = localStorage.getItem("eva_ui_click_token") || "";
+  if (seen === token) return;
+  localStorage.setItem("eva_ui_click_token", token);
+  const el = document.getElementById(uc.id);
+  if (el) el.click();
+}
+
+function renderAnswerEditor(list) {
+  const body = document.getElementById("ans-body");
+  if (!body) return;
+  if (document.activeElement && body.contains(document.activeElement)) return;
+  list = list || [];
+  const sig = list.map(e => e.id + "|" + (e.reply || "")).join("~");
+  if (window.__ansSig === sig) return;
+  window.__ansSig = sig;
+  if (!list.length) {
+    body.innerHTML = '<tr><td colspan="6" class="hint">Вопросов ещё не было.</td></tr>';
+    return;
+  }
+  const shown = list.slice(0, 60);
+  body.innerHTML = shown.map(e => {
+    const q = e.text || e.raw || "";
+    const a = e.reply || "";
+    return "<tr>" +
+      '<td class="t">' + esc(e.time || "") + "</td>" +
+      '<td class="src">' + esc(e.source || "") + "</td>" +
+      "<td>" + esc(q) + "</td>" +
+      "<td>" + (a ? esc(a) : '<span class="hint">—</span>') + "</td>" +
+      '<td><textarea data-ans-edit="' + esc(e.id) + '" placeholder="Правильный ответ..." style="min-height:34px; width:100%"></textarea></td>' +
+      '<td><button class="primary" data-ans-save="' + esc(e.id) + '">Сохранить</button></td>' +
+      "</tr>";
+  }).join("");
+  body.querySelectorAll("[data-ans-save]").forEach(b => b.addEventListener("click", async () => {
+    const id = b.dataset.ansSave;
+    const e = (window.__reqs || []).find(x => String(x.id) === String(id));
+    const ta = body.querySelector('[data-ans-edit="' + id + '"]');
+    const answer = ta ? ta.value.trim() : "";
+    const msg = document.getElementById("ans-msg");
+    if (!e || !answer) { msg.textContent = "Впишите исправленный ответ."; return; }
+    const q = e.text || e.raw || "";
+    try {
+      const d = await getJSON("/api/answer_save", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({question: q, answer: answer})});
+      if (d.ok) {
+        msg.textContent = "Сохранено (" + (d.result || "ok") + "): «" + q + "» → «" + answer + "»";
+        if (ta) ta.value = "";
+        refresh();
+      } else {
+        msg.textContent = "Ошибка: " + (d.error || "не сохранено");
+      }
+    } catch (err) { msg.textContent = "Ошибка: " + err; }
+  }));
+}
+
+function renderUnknown(list) {
+  const body = document.getElementById("unk-body");
+  if (!body) return;
+  if (document.activeElement && body.contains(document.activeElement)) return;
+  list = list || [];
+  document.getElementById("unk-count").textContent = "Записей: " + list.length;
+  const sig = list.map(u => u.id + "|" + (u.count || 1)).join("~");
+  if (window.__unkSig === sig) return;
+  window.__unkSig = sig;
+  if (!list.length) {
+    window.__unkSig = "";
+    body.innerHTML = '<tr><td colspan="5" class="hint">Непонятных вопросов пока нет.</td></tr>';
+    return;
+  }
+  body.innerHTML = list.map(u => "<tr><td>" + esc(u.question) + "</td><td>" + esc(u.count || 1) + "</td><td class='hint'>" + esc(u.last_time || "") + "</td>" +
+    "<td><input type='text' data-unk-answer='" + esc(u.id) + "' placeholder='Правильный ответ...'></td>" +
+    "<td style='white-space:nowrap'><button class='primary' data-unk-save='" + esc(u.id) + "'>В словарь</button> <button data-unk-del='" + esc(u.id) + "'>Удалить</button></td></tr>").join("");
+  body.querySelectorAll("[data-unk-save]").forEach(b => b.addEventListener("click", async () => {
+    const id = b.dataset.unkSave;
+    const inp = body.querySelector('[data-unk-answer="' + id + '"]');
+    const answer = inp ? inp.value.trim() : "";
+    const msg = document.getElementById("unk-msg");
+    if (!answer) { msg.textContent = "Впишите правильный ответ."; return; }
+    const d = await getJSON("/api/unknown/to_qa", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: id, answer: answer})});
+    msg.textContent = d.ok ? ("Ответ сохранён в словарь (" + (d.result || "") + ").") : ("Ошибка: " + (d.error || ""));
+    refresh();
+  }));
+  body.querySelectorAll("[data-unk-del]").forEach(b => b.addEventListener("click", async () => {
+    await getJSON("/api/unknown/remove", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: b.dataset.unkDel})});
+    refresh();
+  }));
+}
+document.getElementById("unk-clear").addEventListener("click", async () => {
+  if (!confirm("Очистить список непонятных вопросов?")) return;
+  await getJSON("/api/unknown/clear", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+  refresh();
+});
+
+function renderQa(items) {
+  const body = document.getElementById("qa-body");
+  if (window.__qaEdited) return;
+  const sig = JSON.stringify(items || []);
+  if (window.__qaSig === sig) return;
+  window.__qaSig = sig;
+  if (!items || !items.length) {
+    body.innerHTML = '<tr><td colspan="4" class="hint">Словарь пуст.</td></tr>';
+    return;
+  }
+  body.innerHTML = items.map(it => "<tr data-qa-row='" + escAttr(it.id) + "'>" +
+    "<td><input type='text' data-qa-f='question' value='" + escAttr(it.question) + "' style='min-width:150px;width:100%'></td>" +
+    "<td><textarea data-qa-f='answer' style='min-height:34px;width:100%'>" + esc(it.answer) + "</textarea></td>" +
+    "<td><input type='text' data-qa-f='aliases' value='" + escAttr((it.aliases || []).join(", ")) + "' style='min-width:110px;width:100%'></td>" +
+    "<td style='white-space:nowrap'><button class='primary' data-qa-apply='" + escAttr(it.id) + "'>Применить</button> " +
+    "<button data-qa-edit='" + escAttr(it.id) + "'>В поля</button> " +
+    "<button data-qa-del='" + escAttr(it.id) + "'>Удалить</button></td></tr>").join("");
+  body.querySelectorAll("[data-qa-f]").forEach(el => el.addEventListener("input", () => { window.__qaEdited = true; }));
+  body.querySelectorAll("[data-qa-apply]").forEach(b => b.addEventListener("click", async () => {
+    const id = b.dataset.qaApply;
+    const row = body.querySelector("[data-qa-row='" + id + "']");
+    if (!row) return;
+    const question = row.querySelector("[data-qa-f='question']").value.trim();
+    const answer = row.querySelector("[data-qa-f='answer']").value.trim();
+    const aliases = row.querySelector("[data-qa-f='aliases']").value.trim();
+    const msg = document.getElementById("qa-msg");
+    if (!question || !answer) { msg.textContent = "Нужны вопрос и ответ."; return; }
+    const d = await getJSON("/api/qa/update", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: id, question: question, answer: answer, aliases: aliases})});
+    if (d.ok) {
+      window.__qaEdited = null;
+      window.__qaSig = "";
+      await refresh();
+      window.__qaAppliedSeq = 0;
+      msg.textContent = "Применено: «" + question + "» → «" + answer + "». Ответы Евы уже используют словарь.";
+    } else {
+      msg.textContent = "Ошибка: " + (d.error || "не применено");
+    }
+  }));
+  body.querySelectorAll("[data-qa-edit]").forEach(b => b.addEventListener("click", () => {
+    const it = (window.__qa || []).find(x => x.id === b.dataset.qaEdit);
+    if (!it) return;
+    qaEditId = it.id;
+    document.getElementById("qa-id").value = it.id;
+    document.getElementById("qa-q").value = it.question;
+    document.getElementById("qa-a").value = it.answer;
+    document.getElementById("qa-al").value = (it.aliases || []).join(", ");
+    document.getElementById("qa-msg").textContent = "Редактирование: " + it.question;
+    const btn = document.getElementById("qa-apply");
+    if (btn && btn.scrollIntoView) btn.scrollIntoView({behavior: "smooth", block: "center"});
+  }));
+  body.querySelectorAll("[data-qa-del]").forEach(b => b.addEventListener("click", async () => {
+    await getJSON("/api/qa/remove", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: b.dataset.qaDel})});
+    window.__qaEdited = null;
+    window.__qaSig = "";
+    refresh();
+  }));
+}
+
+async function refresh() {
+  try {
+    const s = await getJSON("/api/status");
+    setText("hdr-sub", "монитор и управление · Windows 10 - Версия V" + (s.version || "—"));
+    applyUi(s.ui);
+    applyUiClick(s.ui_click);
+    if (typeof s.pan === "number") { pan = s.pan; tilt = s.tilt; }
+    document.getElementById("pan").textContent = pan;
+    document.getElementById("tilt").textContent = tilt;
+    if (!volDragging && typeof s.volume === "number") document.getElementById("vol").value = s.volume;
+    updateVolLabel();
+    renderRequests(s.requests);
+    renderTextMonitor(s.requests);
+    renderPlugs(s.plugs);
+    renderDiscovered(window.__found || []);
+    window.__qa = s.qa || [];
+    renderQa(window.__qa);
+    if (window.__qaAppliedSeq && Date.now() - window.__qaAppliedSeq < 4000) {
+      window.__qaAppliedSeq = 0;
+      document.getElementById("qa-msg").textContent = (window.__qa.length
+        ? "Словарь применён к ответам Евы (записей: " + window.__qa.length + ")."
+        : "Словарь пуст — применять нечего.");
+    }
+    renderLcd(s.monitor, s.requests, s.answer_media);
+    window.__reqs = s.requests || [];
+    renderAnswerEditor(s.requests);
+    renderUnknown(s.unknown);
+    renderVoice(s.voice_settings);
+    renderPeople(s.people);
+    renderVoiceMode(s);
+  } catch (e) {
+    console.warn("refresh:", e);
+  }
+}
+
+function updateVolLabel() {
+  const v = parseInt(document.getElementById("vol").value, 10);
+  document.getElementById("vol-val").textContent = v + "% (×" + (v / 100).toFixed(1) + ")";
+}
+document.getElementById("vol").addEventListener("input", () => { volDragging = true; updateVolLabel(); });
+document.getElementById("vol").addEventListener("change", () => { volDragging = false; updateVolLabel(); });
+document.getElementById("vol-apply").addEventListener("click", async () => {
+  const v = parseInt(document.getElementById("vol").value, 10);
+  const d = await getJSON("/api/volume?percent=" + v);
+  if (d.ok) document.getElementById("vol-val").textContent = v + "% (×" + (v / 100).toFixed(1) + ") — применено";
+});
+
+document.getElementById("mon-clear").addEventListener("click", async () => {
+  await getJSON("/api/monitor/clear", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+  refresh();
+});
+
+document.getElementById("srv-restart").addEventListener("click", async () => {
+  const cnt = document.getElementById("mon-count");
+  const btn = document.getElementById("srv-restart");
+  if (!confirm("Перегрузить сервер «Ева»? Модели будут загружаться заново ~40 секунд.")) return;
+  btn.disabled = true;
+  cnt.textContent = "Перегружаю сервер…";
+  try {
+    await getJSON("/api/restart", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+  } catch (e) { /* сервер может закрыть соединение */ }
+  let tries = 0;
+  const timer = setInterval(async () => {
+    tries++;
+    try {
+      await getJSON("/api/status");
+      clearInterval(timer);
+      btn.disabled = false;
+      cnt.textContent = "Сервер перезагружен.";
+      refresh();
+    } catch (e) {
+      cnt.textContent = "Перезагружаю сервер… " + tries + " с";
+    }
+  }, 2000);
+});
+
+async function sendText() {
+  const inp = document.getElementById("q");
+  const text = inp.value.trim();
+  if (!text) return;
+  const btn = document.getElementById("send");
+  const out = document.getElementById("reply");
+  btn.disabled = true;
+  out.textContent = "Идёт подготовка ответа...";
+  try {
+    const r = await fetch("/api/text", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text})});
+    const d = await r.json();
+    out.textContent = d.reply || d.error || "(пусто)";
+  } catch (e) { out.textContent = "Ошибка: " + e; }
+  finally { btn.disabled = false; refresh(); }
+}
+document.getElementById("send").addEventListener("click", sendText);
+document.getElementById("q").addEventListener("keydown", e => { if (e.key === "Enter") sendText(); });
+
+async function move(dir) {
+  let np = pan, nt = tilt;
+  if (dir === "left") np = Math.min(180, pan + 30);
+  else if (dir === "right") np = Math.max(0, pan - 30);
+  else if (dir === "up") nt = Math.min(180, tilt + 20);
+  else if (dir === "down") nt = Math.max(0, tilt - 20);
+  else if (dir === "center") { np = 90; nt = 90; }
+  await getJSON("/api/servo?pan=" + np + "&tilt=" + nt);
+  pan = np; tilt = nt;
+  document.getElementById("pan").textContent = pan;
+  document.getElementById("tilt").textContent = tilt;
+}
+document.querySelectorAll("[data-move]").forEach(b => b.addEventListener("click", () => move(b.dataset.move)));
+
+async function qaSaveForm(apply) {
+  const q = document.getElementById("qa-q").value.trim();
+  const a = document.getElementById("qa-a").value.trim();
+  const al = document.getElementById("qa-al").value.trim();
+  const msg = document.getElementById("qa-msg");
+  if (!q || !a) {
+    if (apply) msg.textContent = "Словарь применён к ответам Евы (изменений в поля не внесено).";
+    else msg.textContent = "Нужны вопрос и ответ.";
+    return;
+  }
+  let d;
+  if (qaEditId) {
+    d = await getJSON("/api/qa/update", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: qaEditId, question: q, answer: a, aliases: al})});
+  } else {
+    d = await getJSON("/api/qa/add", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({question: q, answer: a, aliases: al})});
+  }
+  if (d.ok) {
+    msg.textContent = apply ? "Сохранено и применено к ответам Евы." : "Сохранено.";
+    qaEditId = null;
+    document.getElementById("qa-id").value = "";
+    document.getElementById("qa-q").value = "";
+    document.getElementById("qa-a").value = "";
+    document.getElementById("qa-al").value = "";
+    window.__qaEdited = null;
+    window.__qaSig = "";
+    refresh();
+  } else {
+    msg.textContent = "Ошибка: " + (d.error || "не сохранено");
+  }
+}
+document.getElementById("qa-save").addEventListener("click", () => qaSaveForm(false));
+document.getElementById("qa-apply").addEventListener("click", () => qaSaveForm(true));
+document.getElementById("qa-reset").addEventListener("click", () => {
+  qaEditId = null;
+  document.getElementById("qa-id").value = "";
+  document.getElementById("qa-q").value = "";
+  document.getElementById("qa-a").value = "";
+  document.getElementById("qa-al").value = "";
+  document.getElementById("qa-msg").textContent = "Новая запись";
+});
+
+document.getElementById("p-add").addEventListener("click", async () => {
+  const name = document.getElementById("p-name").value.trim();
+  const type = document.getElementById("p-type").value;
+  const host = document.getElementById("p-host").value.trim();
+  const devId = document.getElementById("p-id").value.trim();
+  const key = document.getElementById("p-key").value.trim();
+  const ver = document.getElementById("p-ver").value.trim() || "3.3";
+  const msg = document.getElementById("p-msg");
+  if (!name) { msg.textContent = "Укажите название розетки."; return; }
+  const body = {name: name, type: type};
+  if (type === "tasmota") body.host = host;
+  if (type === "tuya") { body.ip = host; body.id = devId; body.key = key; body.version = ver; }
+  msg.textContent = "Добавляю...";
+  try {
+    const r = await fetch("/api/plugs/add", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const d = await r.json();
+    if (d.ok) {
+      msg.textContent = "Добавлено: " + name;
+      document.getElementById("p-name").value = "";
+      document.getElementById("p-host").value = "";
+      document.getElementById("p-id").value = "";
+      document.getElementById("p-key").value = "";
+      refresh();
+    } else { msg.textContent = "Ошибка: " + (d.error || "не удалось добавить"); }
+  } catch (e) { msg.textContent = "Ошибка: " + e; }
+});
+
+document.querySelectorAll(".fold-toggle").forEach(b => b.addEventListener("click", () => {
+  const el = document.getElementById(b.dataset.fold);
+  if (!el) return;
+  el.classList.toggle("open");
+  b.classList.toggle("primary", el.classList.contains("open"));
+}));
+
+document.querySelectorAll(".mode-btn").forEach(b => b.addEventListener("click", async () => {
+  const msg = document.getElementById("mode-hint");
+  b.disabled = true;
+  try {
+    const d = await getJSON("/api/voice_mode", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({mode: b.dataset.mode})});
+    if (!d.ok) msg.textContent = "Ошибка: " + (d.error || "не удалось переключить режим");
+  } catch (e) { msg.textContent = "Ошибка: " + e; }
+  b.disabled = false;
+  refresh();
+}));
+
+function renderVoiceMode(s) {
+  const m = s.voice_mode || "esp32";
+  const b1 = document.getElementById("mode-esp32");
+  const b2 = document.getElementById("mode-pc");
+  if (b1) b1.classList.toggle("primary", m === "esp32");
+  if (b2) b2.classList.toggle("primary", m === "pc");
+  const hint = document.getElementById("mode-hint");
+  if (!hint) return;
+  const pc = s.pc_voice || {};
+  if (m === "pc") {
+    hint.textContent = pc.active ? "Режим «Компьютер»: слушаю микрофон ПК, ответы — в динамик ПК." : ("Режим «Компьютер» не активен: " + (pc.error || "проверьте микрофон и динамик"));
+  } else {
+    hint.textContent = "Режим «ESP32»: запросы с микрофона платы, ответы — на усилитель платы.";
+  }
+}
+
+function renderPeople(pl) {
+  if (!pl) return;
+  window.__people = pl;
+  const body = document.getElementById("pl-body");
+  const cur = pl.current || "";
+  const list = pl.people || [];
+  if (!list.length) {
+    body.innerHTML = '<tr><td colspan="4" class="hint">Людей пока нет. Нажмите «Знакомство с Евой».</td></tr>';
+  } else {
+    body.innerHTML = list.map(p => "<tr><td><b>" + esc(p.name) + "</b></td><td>" + (p.has_voice ? '<span class="ok">да</span>' : '<span class="hint">нет</span>') + "</td>" +
+      "<td>" + (p.name === cur ? '<span class="ok">текущий</span>' : "") + "</td>" +
+      "<td style='white-space:nowrap'><button data-pl-cur='" + esc(p.name) + "'>Выбрать</button> <button data-pl-del='" + esc(p.id) + "'>Удалить</button></td></tr>").join("");
+    body.querySelectorAll("[data-pl-cur]").forEach(b => b.addEventListener("click", async () => {
+      const d = await getJSON("/api/people/current", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({name: b.dataset.plCur})});
+      document.getElementById("pl-msg").textContent = d.ok ? ("Текущий человек: " + d.current) : ("Ошибка: " + (d.error || ""));
+      refresh();
+    }));
+    body.querySelectorAll("[data-pl-del]").forEach(b => b.addEventListener("click", async () => {
+      await getJSON("/api/people/remove", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: b.dataset.plDel})});
+      refresh();
+    }));
+  }
+  document.getElementById("pl-thr").textContent = (typeof pl.threshold === "number") ? String(pl.threshold) : "—";
+  document.getElementById("pl-enroll").textContent = pl.enrolling ? "Ожидаю имя… (нажмите, чтобы начать заново)" : "Знакомство с Евой";
+}
+
+document.getElementById("pl-enroll").addEventListener("click", async () => {
+  const msg = document.getElementById("pl-msg");
+  try {
+    const d = await getJSON("/api/people/enroll", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+    msg.textContent = d.said ? ("Ева спрашивает: «" + d.greeting + "»") : ("Команда готова, но плата не на связи: «" + d.greeting + "»");
+  } catch (e) { msg.textContent = "Ошибка: " + e; }
+  refresh();
+});
+document.getElementById("pl-add").addEventListener("click", async () => {
+  const inp = document.getElementById("pl-name");
+  const name = inp.value.trim();
+  const msg = document.getElementById("pl-msg");
+  if (!name) { msg.textContent = "Укажите имя."; return; }
+  const d = await getJSON("/api/people/add", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({name: name})});
+  msg.textContent = d.ok ? ("Добавлено: " + d.person.name) : ("Ошибка: " + (d.error || ""));
+  if (d.ok) inp.value = "";
+  refresh();
+});
+
+function p2(n) { return String(n).padStart(2, "0"); }
+
+function renderLcd(mon, requests, media) {
+  const now = new Date();
+  document.getElementById("lcd-clock").textContent = p2(now.getHours()) + ":" + p2(now.getMinutes());
+  mon = mon || {status: "idle"};
+  const st = mon.status || "idle";
+  const labels = {idle: "ЖДУ КОМАНДУ", receiving: "ЗАПРОС ПОЛУЧЕН", listening: "СЛУШАЮ", thinking: "ГОТОВЛЮ ОТВЕТ", speaking: "ЕВА ОТВЕЧАЕТ", done: "ЗАПРОС ВЫПОЛНЕН"};
+  document.getElementById("lcd-state").textContent = labels[st] || (mon.label || "ЖДУ КОМАНДУ");
+  const arr = requests || [];
+  const last = arr.length ? arr[0] : null;
+  let q = mon.text || (last ? (last.text || last.raw || "") : "");
+  let r = "";
+  if (last && (st === "idle" || mon.id == null || last.id === mon.id)) r = last.reply || "";
+  if ((st === "speaking" || st === "thinking") && !r) r = "…";
+  document.getElementById("lcd-user").textContent = q ? ("ВЫ: " + q) : "";
+
+  const box = document.getElementById("lcd-media");
+  const img = document.getElementById("lcd-img");
+  const vid = document.getElementById("lcd-vid");
+  const showMedia = !!(last && last.image_id && media && String(media.id) === String(last.image_id) && (media.has_video || media.has_image));
+  if (showMedia && media.has_video) {
+    box.style.display = "flex";
+    img.style.display = "none";
+    vid.style.display = "block";
+    if (vid.dataset.src !== media.video) {
+      vid.dataset.src = media.video;
+      vid.poster = media.has_image ? ("/api/answer_image.jpg?id=" + encodeURIComponent(media.id)) : "";
+      vid.src = media.video;
+      const pr = vid.play();
+      if (pr && pr.catch) pr.catch(() => {});
+    }
+    img.removeAttribute("src");
+  } else if (showMedia && media.has_image) {
+    box.style.display = "flex";
+    vid.style.display = "none";
+    try { vid.pause(); } catch (e) {}
+    vid.removeAttribute("src");
+    vid.dataset.src = "";
+    img.style.display = "block";
+    const u = "/api/answer_image.jpg?id=" + encodeURIComponent(media.id);
+    if (img.dataset.src !== u) { img.dataset.src = u; img.src = u; }
+  } else {
+    box.style.display = "none";
+    img.style.display = "none";
+    vid.style.display = "none";
+  }
+  document.getElementById("lcd-reply").textContent = r;
+}
+
+function openLcdFullscreen(isVideo) {
+  const ov = document.getElementById("lcd-full");
+  const fi = document.getElementById("lcd-full-img");
+  const fv = document.getElementById("lcd-full-vid");
+  if (isVideo) {
+    const src = fv.dataset.src && document.getElementById("lcd-vid").currentSrc ? document.getElementById("lcd-vid").currentSrc : document.getElementById("lcd-vid").src;
+    if (!src) return;
+    fi.style.display = "none";
+    fi.removeAttribute("src");
+    fv.style.display = "block";
+    if (fv.src !== src) fv.src = src;
+    const pr = fv.play();
+    if (pr && pr.catch) pr.catch(() => {});
+  } else {
+    const src = document.getElementById("lcd-img").src;
+    if (!src) return;
+    fv.style.display = "none";
+    try { fv.pause(); } catch (e) {}
+    fv.removeAttribute("src");
+    fi.style.display = "block";
+    fi.src = src;
+  }
+  ov.classList.add("open");
+  if (ov.requestFullscreen) { try { const r = ov.requestFullscreen(); if (r && r.catch) r.catch(() => {}); } catch (e) {} }
+}
+
+function closeLcdFullscreen() {
+  const ov = document.getElementById("lcd-full");
+  if (!ov.classList.contains("open")) return;
+  ov.classList.remove("open");
+  const fi = document.getElementById("lcd-full-img");
+  const fv = document.getElementById("lcd-full-vid");
+  fi.removeAttribute("src");
+  try { fv.pause(); } catch (e) {}
+  fv.removeAttribute("src");
+  if (document.fullscreenElement) { try { document.exitFullscreen(); } catch (e) {} }
+}
+
+document.querySelector(".lcd").addEventListener("click", () => {
+  const box = document.getElementById("lcd-media");
+  if (box.style.display !== "flex") return;
+  const img = document.getElementById("lcd-img");
+  const vid = document.getElementById("lcd-vid");
+  if (img.style.display === "block" && img.src) openLcdFullscreen(false);
+  else if (vid.style.display === "block" && (vid.currentSrc || vid.src)) openLcdFullscreen(true);
+});
+document.getElementById("lcd-full").addEventListener("click", closeLcdFullscreen);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeLcdFullscreen(); });
+
+function genderOfVoice(id) {
+  const vs = window.__voice;
+  if (!vs || !vs.voices) return "";
+  for (const g in vs.voices) { if (vs.voices[g].some(v => v.id === id)) return g; }
+  return "";
+}
+
+function renderVoice(vs) {
+  if (!vs) return;
+  window.__voice = vs;
+  if (!window.__voiceFilled) {
+    const sel = document.getElementById("v-voice");
+    const all = (vs.voices.female || []).concat(vs.voices.male || []);
+    sel.innerHTML = all.map(v => '<option value="' + esc(v.id) + '"' + (v.id === vs.voice ? " selected" : "") + ">" + esc(v.label) + "</option>").join("");
+    document.getElementById("v-engine").value = vs.engine;
+    document.getElementById("w-word").value = vs.wake_word || "";
+    window.__voiceFilled = true;
+  }
+  const gn = (vs.gender_names && vs.gender_names[vs.gender]) || "";
+  document.getElementById("v-cur").textContent = "Текущий голос: " + (vs.voice || "—") + (gn ? " (" + gn + ")" : "") + " · слово пробуждения: «" + (vs.wake_word || "—") + "»";
+}
+
+document.getElementById("v-apply").addEventListener("click", async () => {
+  const voice = document.getElementById("v-voice").value;
+  const g = genderOfVoice(voice) || "female";
+  const msg = document.getElementById("v-msg");
+  msg.textContent = "Применяю голос...";
+  try {
+    const d = await getJSON("/api/voice", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({gender: g, voice: voice})});
+    if (d.ok && d.voice_settings) {
+      renderVoice(d.voice_settings);
+      msg.textContent = "Голос применён: " + d.voice_settings.voice;
+    } else {
+      msg.textContent = "Ошибка: " + (d.error || "не удалось переключить голос");
+    }
+  } catch (e) { msg.textContent = "Ошибка: " + e; }
+});
+
+async function saveWake() {
+  const w = document.getElementById("w-word").value.trim();
+  const msg = document.getElementById("w-msg");
+  try {
+    const d = await getJSON("/api/wake", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({wake_word: w})});
+    msg.textContent = d.ok ? ("Слово пробуждения сохранено: «" + d.wake_word + "»") : ("Ошибка: " + (d.error || "не сохранено"));
+  } catch (e) { msg.textContent = "Ошибка: " + e; }
+  refresh();
+}
+document.getElementById("w-save").addEventListener("click", saveWake);
+document.querySelectorAll("[data-wake]").forEach(b => b.addEventListener("click", () => {
+  document.getElementById("w-word").value = b.dataset.wake;
+  saveWake();
+}));
+
+function refreshCam() {
+  const img = document.getElementById("cam-img");
+  const off = document.getElementById("cam-off");
+  img.onload = function () { off.style.display = "none"; img.style.display = "block"; };
+  img.onerror = function () { img.style.display = "none"; off.style.display = "block"; };
+  img.src = "/api/camera.jpg?t=" + Date.now();
+}
+
+updateVolLabel();
+refresh();
+setInterval(refresh, 1500);
+setInterval(refreshCam, 1000);
+refreshCam();
+</script>
+</body>
+</html>

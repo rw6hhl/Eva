@@ -1,0 +1,10 @@
+dependencies:
+  idf:
+    version: '>=5.0'
+description: WebSocket protocol client for ESP-IDF
+repository: git://github.com/espressif/esp-protocols.git
+repository_info:
+  commit_sha: 60a3549a5d84ca3832131fe1386b46623ed5f7db
+  path: components/esp_websocket_client
+url: https://github.com/espressif/esp-protocols/tree/master/components/esp_websocket_client
+version: 1.9.0

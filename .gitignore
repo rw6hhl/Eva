@@ -1,0 +1,41 @@
+# Виртуальные окружения Python
+server/.venv/
+server/.venv311/
+**/__pycache__/
+*.pyc
+*.pyo
+
+# Модели Ollama (скачиваются установщиком)
+models/
+
+# Временные файлы и логи сервера (оставляем только исходник GigaAM)
+server/scratch/*
+!server/scratch/GigaAM-main/
+
+# Голос Piper (скачивается этапом 1)
+server/models/piper/*.onnx
+
+# Сборка прошивки ESP-IDF (eva-s3.bin содержит вшитый пароль Wi-Fi — не публикуем)
+firmware/build/
+firmware/sdkconfig
+firmware/sdkconfig.old
+# содержит пароль Wi-Fi — в публичный репозиторий не выкладываем (есть шаблон .example)
+firmware/sdkconfig.defaults
+
+# Архивы установщика и крупные файлы
+dumps.zip
+installer.zip
+*.zip
+*.apk
+*.7z
+*.rar
+# собранный самораспаковывающийся установщик (57 МБ) — артефакт сборки
+Установить-Еву-V0.9.0.bat
+Установка Евы/
+
+# системные файлы Windows и редакторов
+Thumbs.db
+desktop.ini
+.DS_Store
+*.tmp
+*.log

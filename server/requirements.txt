@@ -1,0 +1,17 @@
+# Сервер «Ева» V0.1 — Python 3.11 (Windows x64 и Linux ARM64 / Orange Pi Zero 3W)
+gigaam @ git+https://github.com/salute-developers/GigaAM.git
+torch==2.5.1
+torchaudio==2.5.1
+onnxruntime==1.23.2
+sentencepiece==0.2.0
+silero-vad==6.3
+piper-tts==1.9.2
+scipy==1.17.1
+numpy==2.4.6
+soundfile==0.14.0
+sounddevice==0.5.6
+websockets==17.4
+httpx==0.29.0
+opencv-python-headless>=4.10
+pillow>=10
+esptool==4.8.1

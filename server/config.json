@@ -1,0 +1,79 @@
+{
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8765
+  },
+  "web": {
+    "enabled": true,
+    "host": "127.0.0.1",
+    "port": 8003
+  },
+  "wake_word": "ева",
+  "wake_required_for_device": true,
+  "wake_required_for_pc": false,
+  "ack_wake": "Слушаю",
+  "ack_command": "Выполняю",
+  "followup_seconds": 8,
+  "audio": {
+    "in_rate": 16000,
+    "out_rate": 16000,
+    "gain_percent": 380
+  },
+  "ollama": {
+    "url": "http://127.0.0.1:11434",
+    "model": "qwen2.5:1.5b",
+    "vision_model": "moondream",
+    "timeout_s": 240,
+    "num_predict": 56,
+    "temperature": 0.6,
+    "keep_alive": "30m",
+    "history_messages": 0
+  },
+  "vision": {
+    "enabled": true,
+    "camera_index": 0,
+    "width": 640,
+    "height": 480,
+    "warmup_frames": 5,
+    "jpeg_quality": 80
+  },
+  "images": {
+    "enabled": true,
+    "width": 128,
+    "height": 160
+  },
+  "plugs": {
+    "enabled": true,
+    "store": "plugs.json",
+    "poll_interval_s": 15
+  },
+  "qa": {
+    "enabled": true,
+    "store": "qa.json"
+  },
+  "unknown": {
+    "enabled": true,
+    "store": "unknown.json"
+  },
+  "weather": {
+    "enabled": true,
+    "default_city": "Москва",
+    "cache_ttl_s": 600
+  },
+  "asr": {
+    "model": "v3_e2e_ctc"
+  },
+  "tts": {
+    "engine": "silero",
+    "language": "ru",
+    "speaker_model": "v5_ru",
+    "voice": "kseniya",
+    "sample_rate": 48000,
+    "model": "models/piper/ru_RU-irina-medium.onnx",
+    "length_scale": 1.0,
+    "noise_scale": 0.667,
+    "noise_w_scale": 0.8,
+    "gender": "female"
+  },
+  "system_prompt": "Ты — Ева, голосовой помощник. Отвечай по-русски одним-двумя короткими предложениями, без списков, markdown и эмодзи. Если не знаешь — честно скажи."
+}

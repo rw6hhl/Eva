@@ -1,0 +1,21 @@
+menu "Ева (Eva)"
+
+config EVA_WIFI_SSID
+    string "Wi-Fi SSID"
+    default "HOME_WIFI"
+    help
+        Имя домашней сети Wi-Fi (диапазон 2,4 ГГц).
+
+config EVA_WIFI_PASSWORD
+    string "Wi-Fi password"
+    default ""
+    help
+        Пароль сети Wi-Fi.
+
+config EVA_SERVER_URL
+    string "WebSocket URL сервера Ева"
+    default "ws://192.168.0.100:8765"
+    help
+        Адрес сервера Ева в домашней сети, например ws://192.168.0.100:8765
+
+endmenu
