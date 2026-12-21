@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 import time
 
 import numpy as np
@@ -31,6 +32,13 @@ class EvaSession:
         self._awake_until = 0.0
         self._memo_step = 0
         self._memo_q = ""
+        self._barge_buf = np.zeros(0, dtype=np.float32)
+        self._barge_last = 0.0
+        self._barge_busy = False
+        self._barge_stop = False
+        self._speak_started = 0.0
+
+    _STOP_RE = re.compile(r"^(?:стоп|хватит|достаточно|замолчи|заткнись|перестань|прекрати|тишина|тихо|отмена|не\s+надо)(?:\s+(?:ева|пожалуйста))*$")
 
     @property
     def source_label(self):
@@ -47,10 +55,61 @@ class EvaSession:
 
     async def _set_state(self, state):
         self.state = state
+        if state == "speaking":
+            self._speak_started = time.monotonic()
+            self._barge_buf = np.zeros(0, dtype=np.float32)
+            self._barge_last = 0.0
         await self.send_json({"type": "state", "state": state})
 
+    async def _feed_stop_check(self, audio):
+        """Во время озвучки слушает микрофон: слово «стоп»/«хватит»/«замолчи» прерывает ответ."""
+        if self._barge_busy:
+            return
+        if self._speak_started and time.monotonic() - self._speak_started < 0.6:
+            return
+        self._barge_buf = np.concatenate([self._barge_buf, audio]) if self._barge_buf.size else audio.copy()
+        max_len = int(16000 * 2.0)
+        if self._barge_buf.size > max_len:
+            self._barge_buf = self._barge_buf[-max_len:]
+        if self._barge_buf.size < int(16000 * 0.6):
+            return
+        now = time.monotonic()
+        if now - self._barge_last < 0.55:
+            return
+        self._barge_last = now
+        self._barge_busy = True
+        try:
+            chunk = self._barge_buf[-int(16000 * 1.8):]
+            text = await asyncio.to_thread(self.core.transcribe, chunk, 16000)
+            norm = re.sub(r"[^а-яa-z\s]", " ", (text or "").lower().replace("ё", "е"))
+            norm = re.sub(r"\s+", " ", norm).strip()
+            if norm and self._STOP_RE.match(norm):
+                self._barge_stop = True
+                self._barge_buf = np.zeros(0, dtype=np.float32)
+                log.info("[%s] стоп-слово во время ответа: %r", self.name, text)
+                try:
+                    await self.send_json({"type": "stop_audio"})
+                except Exception:
+                    log.debug("Не удалось остановить озвучку", exc_info=True)
+        except Exception:
+            log.debug("Ошибка распознавания стоп-слова", exc_info=True)
+        finally:
+            self._barge_busy = False
+
     async def feed_audio(self, pcm_bytes):
-        if self._closed or self.state not in ("idle", "listening"):
+        if self._closed:
+            return
+        if self.state == "speaking":
+            if getattr(self.core, "cough_training", False):
+                return
+            if len(pcm_bytes) % 2:
+                pcm_bytes = pcm_bytes[:-1]
+            if not pcm_bytes:
+                return
+            audio = np.frombuffer(pcm_bytes, dtype="<i2").astype(np.float32) / 32768.0
+            await self._feed_stop_check(audio)
+            return
+        if self.state not in ("idle", "listening"):
             return
         if getattr(self.core, "cough_training", False):
             self.vad.reset()
@@ -86,6 +145,9 @@ class EvaSession:
 
     async def handle_text(self, text, wake_required=None):
         async with self._text_lock:
+            if self.core.voice_picking():
+                await self._process_text(text, False)
+                return
             await self._process_text(text, self.wake_required if wake_required is None else wake_required)
 
     async def _run(self):
@@ -101,9 +163,11 @@ class EvaSession:
                 await self._set_state("idle")
 
     async def _handle_sound_event(self, kind):
+        if self.core.mode_enabled("silent"):
+            return
         if self.state != "idle":
             await self._set_state("idle")
-            reply = await asyncio.to_thread(self.core.sound_event_reply, kind, self.source_label)
+        reply = await asyncio.to_thread(self.core.sound_event_reply, kind, self.source_label)
         if not reply:
             return
         await self._set_state("thinking")
@@ -119,6 +183,20 @@ class EvaSession:
             await self._set_state("idle")
             return
         await self.send_json({"type": "text", "role": "user", "text": text})
+
+        if self.core.mode_enabled("silent"):
+            await asyncio.to_thread(self.core.note_silent, text, self.source_label)
+            await self._set_state("idle")
+            return
+
+        if self.core.is_stop(text):
+            log.info("[%s] стоп-команда: %r", self.name, text)
+            await self._set_state("idle")
+            return
+
+        if self.core.voice_picking():
+            await self._run_command(text, raw_text=text, wake_required=False)
+            return
 
         if self.core.enrolling():
             await self._handle_enroll(text, audio)
@@ -256,7 +334,9 @@ class EvaSession:
         image = result.get("image")
         if image:
             await self._send_image(image)
-        if reply:
+        if reply and result.get("voice_applied"):
+            await self._speak_new_voice(reply)
+        elif reply:
             await self._speak(reply, prefix=result.get("voice_prefix") or "",
                               pause_s=float(result.get("voice_pause_s") or 0.0))
         await self._set_state("idle")
@@ -272,7 +352,33 @@ class EvaSession:
             await asyncio.sleep(0)
         await self.send_json({"type": "image_end"})
 
+    async def _speak_new_voice(self, text):
+        """Озвучивает фразу новым голосом: без старого префикса «Ева,» и после смены голоса в TTS."""
+        self._barge_stop = False
+        try:
+            await asyncio.sleep(0.15)
+            pcm = await asyncio.to_thread(self.core.synthesize_for_device, text)
+        except Exception:
+            log.exception("Не удалось синтезировать фразу новым голосом")
+            return
+        if pcm is None or len(pcm) == 0:
+            return
+        await self._set_state("speaking")
+        await self.send_json({"type": "tts_start", "rate": self.core.out_rate, "channels": 1})
+        raw = memoryview(pcm).cast("B")
+        chunk = 8192
+        rate = max(1, int(self.core.out_rate))
+        for i in range(0, len(raw), chunk):
+            if self._barge_stop:
+                break
+            part = bytes(raw[i:i + chunk])
+            await self.send_audio(part)
+            if self.mode != "pc":
+                await asyncio.sleep((len(part) / 2.0 / rate) * 0.95)
+        await self.send_json({"type": "tts_end"})
+
     async def _speak(self, text, prefix="", pause_s=0.0):
+        self._barge_stop = False
         if prefix and text.startswith(prefix):
             rest = text[len(prefix):].lstrip(" ,")
             p1 = await asyncio.to_thread(self.core.synthesize_for_device, prefix)
@@ -293,6 +399,8 @@ class EvaSession:
         chunk = 8192
         rate = max(1, int(self.core.out_rate))
         for i in range(0, len(raw), chunk):
+            if self._barge_stop:
+                break
             part = bytes(raw[i:i + chunk])
             await self.send_audio(part)
             # темповая отправка: чуть быстрее реального времени, чтобы буфер платы не переполнялся;

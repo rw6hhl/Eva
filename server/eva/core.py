@@ -49,6 +49,10 @@ class EvaCore:
         self.commands = SimpleCommands(cfg)
         self.monitor = Monitor()
         self.phrases = PhraseBook()
+        try:
+            self.phrases.set_custom(((cfg.get("modes") or {}).get("custom_phrases") or {}))
+        except Exception:
+            log.exception("Не удалось загрузить свои фразы режимов")
         self.cough_train = CoughTrainer(os.path.join(ROOT, "cough_train.json"))
         self.cough_training = False
         self.last_activity = time.time()
@@ -100,6 +104,11 @@ class EvaCore:
         self.ui_target = None
         self.ui_click_seq = 0
         self.ui_click = None
+        self.ui_voice_seq = 0
+        self.ui_voice = None
+        self._voice_pick_until = 0.0
+        self._last_reply = ""
+        self._last_reply_ts = 0.0
         self._image_re = re.compile(
             r"(?:^|\b)(?:покажи|показать|показывай|продемонстрируй|выведи|отобрази)\s+(?:мне\s+)?(?:на\s+экране\s+|на\s+экране\s+)?(?:картинку|фото|изображение|фотографию)?\s*(.+?)\s*$",
             re.I,
@@ -214,12 +223,44 @@ class EvaCore:
             self.cfg["modes"] = m
         return m
 
+    @staticmethod
+    def _norm_hhmm(value, default):
+        m = re.match(r"^\s*(\d{1,2}):?(\d{2})\s*$", str(value or ""))
+        if not m:
+            return default
+        hh, mm = int(m.group(1)), int(m.group(2))
+        if hh > 23 or mm > 59:
+            return default
+        return "%02d:%02d" % (hh, mm)
+
+    def quiet_hours_active(self, now=None):
+        """Тихие часы режима напоминания: попадает ли время в интервал [quiet_start, quiet_end)."""
+        rem = self.modes_snapshot().get("reminder") or {}
+        qs = rem.get("quiet_start") or "23:00"
+        qe = rem.get("quiet_end") or "08:00"
+        if qs == qe:
+            return False
+        try:
+            sh, sm = [int(x) for x in qs.split(":")]
+            eh, em = [int(x) for x in qe.split(":")]
+        except Exception:
+            return False
+        t = now if now is not None else time.localtime()
+        cur = t.tm_hour * 60 + t.tm_min
+        a = sh * 60 + sm
+        b = eh * 60 + em
+        if a < b:
+            return a <= cur < b
+        return cur >= a or cur < b
+
     def modes_snapshot(self):
         m = self._modes_cfg()
         pol = m.get("politeness") if isinstance(m.get("politeness"), dict) else {}
         rem = m.get("reminder") if isinstance(m.get("reminder"), dict) else {}
         vl = m.get("voice_lock") if isinstance(m.get("voice_lock"), dict) else {}
         mp = m.get("multi_people") if isinstance(m.get("multi_people"), dict) else {}
+        sl = m.get("silent") if isinstance(m.get("silent"), dict) else {}
+        nm = m.get("night_mode") if isinstance(m.get("night_mode"), dict) else {}
         try:
             idle_minutes = int(rem.get("idle_minutes", 10))
         except (TypeError, ValueError):
@@ -228,12 +269,20 @@ class EvaCore:
         allowed = []
         if isinstance(mp.get("allowed"), list):
             for x in mp.get("allowed"):
-                nm = str(x).strip()
-                if nm and nm not in allowed:
-                    allowed.append(nm)
+                nmbr = str(x).strip()
+                if nmbr and nmbr not in allowed:
+                    allowed.append(nmbr)
         return {
             "politeness": {"enabled": bool(pol.get("enabled", False))},
-            "reminder": {"enabled": bool(rem.get("enabled", False)), "idle_minutes": idle_minutes},
+            "reminder": {
+                "enabled": bool(rem.get("enabled", False)),
+                "idle_minutes": idle_minutes,
+                "randomize": bool(rem.get("randomize", False)),
+                "quiet_start": self._norm_hhmm(rem.get("quiet_start"), "23:00"),
+                "quiet_end": self._norm_hhmm(rem.get("quiet_end"), "08:00"),
+            },
+            "silent": {"enabled": bool(sl.get("enabled", False))},
+            "night_mode": {"enabled": bool(nm.get("enabled", False))},
             "voice_lock": {"enabled": bool(vl.get("enabled", True))},
             "multi_people": {"enabled": bool(mp.get("enabled", False)), "allowed": allowed},
         }
@@ -254,6 +303,32 @@ class EvaCore:
                         snap["reminder"]["idle_minutes"] = max(1, min(720, int(rem.get("idle_minutes"))))
                     except (TypeError, ValueError):
                         pass
+                if "randomize" in rem:
+                    snap["reminder"]["randomize"] = bool(rem.get("randomize"))
+                if "quiet_start" in rem:
+                    snap["reminder"]["quiet_start"] = self._norm_hhmm(rem.get("quiet_start"), snap["reminder"]["quiet_start"])
+                if "quiet_end" in rem:
+                    snap["reminder"]["quiet_end"] = self._norm_hhmm(rem.get("quiet_end"), snap["reminder"]["quiet_end"])
+            sl = data.get("silent")
+            if isinstance(sl, dict) and "enabled" in sl:
+                snap["silent"]["enabled"] = bool(sl.get("enabled"))
+            nmode = data.get("night_mode")
+            if isinstance(nmode, dict) and "enabled" in nmode:
+                snap["night_mode"]["enabled"] = bool(nmode.get("enabled"))
+            if isinstance(data.get("phrases"), dict):
+                cur = self.phrases.custom_snapshot()
+                for k, v in data["phrases"].items():
+                    if isinstance(v, str):
+                        items = [x.strip() for x in re.split(r"[\r\n;]+", v) if x.strip()]
+                    elif isinstance(v, list):
+                        items = [str(x).strip() for x in v if str(x).strip()]
+                    else:
+                        continue
+                    if items:
+                        cur[str(k)] = items[:30]
+                    else:
+                        cur.pop(str(k), None)
+                self.phrases.set_custom(cur)
             vl = data.get("voice_lock")
             if isinstance(vl, dict) and "enabled" in vl:
                 snap["voice_lock"]["enabled"] = bool(vl.get("enabled"))
@@ -268,23 +343,50 @@ class EvaCore:
                         if nm and nm not in names:
                             names.append(nm)
                     snap["multi_people"]["allowed"] = names[:20]
-        self.cfg["modes"] = snap
+        cfg_modes = dict(snap)
+        custom_phrases = self.phrases.custom_snapshot()
+        if custom_phrases:
+            cfg_modes["custom_phrases"] = custom_phrases
+        self.cfg["modes"] = cfg_modes
         try:
             path = os.path.join(ROOT, "config.json")
             with open(path, "r", encoding="utf-8") as f:
                 cfg = json.load(f)
-            cfg["modes"] = snap
+            cfg["modes"] = cfg_modes
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(cfg, f, ensure_ascii=False, indent=2)
         except Exception:
             log.exception("Не удалось сохранить режимы в config.json")
-        log.info("Режимы: вежливость=%s, напоминание=%s (%d мин), голосовой фильтр=%s, несколько человек=%s (%s)",
+        log.info("Режимы: вежливость=%s, напоминание=%s (%d мин, случайно=%s, тихие часы %s-%s), тишина=%s, ночной=%s, "
+                 "голосовой фильтр=%s, несколько человек=%s (%s)",
                  snap["politeness"]["enabled"], snap["reminder"]["enabled"], snap["reminder"]["idle_minutes"],
+                 snap["reminder"]["randomize"], snap["reminder"]["quiet_start"], snap["reminder"]["quiet_end"],
+                 snap["silent"]["enabled"], snap["night_mode"]["enabled"],
                  snap["voice_lock"]["enabled"], snap["multi_people"]["enabled"], ", ".join(snap["multi_people"]["allowed"]))
         return snap
 
     def mode_enabled(self, name):
         return bool(self.modes_snapshot().get(name, {}).get("enabled"))
+
+    def night_mode_enabled(self):
+        return self.mode_enabled("night_mode")
+
+    def _night_short(self, reply):
+        """Ночной режим: короткий вариант ответа — первое предложение (не длиннее 160 символов)."""
+        if not reply or not self.night_mode_enabled():
+            return reply
+        m = re.match(r"\s*(.+?[.!?])(?:\s|$)", reply)
+        short = m.group(1).strip() if m else reply.strip()
+        if len(short) > 160:
+            short = short[:157].rstrip(" ,;:") + "…"
+        return short
+
+    def note_silent(self, text, source="ESP32"):
+        """Режим «Тишина / Не беспокоить»: запрос не выполняется и не озвучивается, только запись в монитор."""
+        eid = self.monitor.begin(source, text, text)
+        self.monitor.finish(eid, reply="", actions=[], ignored=True)
+        self.monitor.update(eid, stage="Пропущен: режим «Тишина»")
+        log.info("Режим «Тишина»: пропущен запрос %r", text)
 
     def train_sound(self, kind, seconds=4.0):
         """Записывает образец кашля/чихания с микрофона ПК; на время записи приём звука приостановлен."""
@@ -309,13 +411,13 @@ class EvaCore:
             reply = self.phrases.polite(kind)
             if reply:
                 log.info("Режим вежливости: «%s» → %s", (text or "").strip(), reply)
-            return reply or None
+            return self._night_short(reply) or None
         skind = detect_sound_text(t)
         if skind:
             reply = self.phrases.event(skind)
             if reply:
                 log.info("Режим вежливости: «%s» → %s", (text or "").strip(), reply)
-            return reply or None
+            return self._night_short(reply) or None
         return None
 
     def polite_sound_text_event(self, text):
@@ -329,15 +431,18 @@ class EvaCore:
         return detect_sound_text(t)
 
     def sound_event_reply(self, kind, source="ESP32"):
-        """Ответ Евы на звуковое событие (кашель/чихание) в режиме вежливости."""
-        if kind not in ("cough", "sneeze"):
+        """Ответ Евы на звуковое событие (кашель, чихание, смех, зевота, свист, «хм») в режиме вежливости."""
+        labels = {"cough": "кашель", "sneeze": "чихание", "laugh": "смех", "hmm": "хм",
+                  "yawn": "зевота", "whistle": "свист"}
+        if kind not in labels:
             return None
         if not self.mode_enabled("politeness"):
             return None
         reply = self.phrases.event(kind)
         if not reply:
             return None
-        label = "кашель" if kind == "cough" else "чихание"
+        reply = self._night_short(reply)
+        label = labels[kind]
         eid = self.monitor.begin(source, "(" + label + ")", "(" + label + ")")
         self.monitor.update(eid, status="thinking", stage="Режим вежливости")
         self.monitor.finish(eid, reply, [])
@@ -784,16 +889,185 @@ class EvaCore:
         log.info("Голос TTS: %s (%s)", use, g)
         return True
 
+    VOICE_NAMES = {
+        "kseniya": ("ксения", "ксению", "ксенией", "ксении", "ксенья", "ксенью", "ксеньей"),
+        "xenia": ("ксения", "ксению", "ксенией", "ксении", "зиния", "зинию", "зинией", "синия"),
+        "baya": ("бая", "баю", "баей", "баи", "байя", "байю"),
+        "aidar": ("айдар", "айдара", "айдару", "айдаром", "айдаре", "айдыр"),
+        "eugene": ("евгений", "евгения", "евгению", "евгением", "евгении", "джин", "юджин"),
+        "ru_RU-irina-medium": ("ирина", "ирину", "ириной", "ирине", "ирины"),
+        "ru_RU-natasha-medium": ("наташа", "наташу", "наташей", "наташе", "наташи"),
+        "ru_RU-denis-medium": ("денис", "дениса", "денису", "денисом", "денисе"),
+        "ru_RU-dmitri-medium": ("дмитрий", "дмитрия", "дмитрию", "дмитрием", "дмитрии", "дима", "диму", "димой"),
+        "ru_RU-ruslan-medium": ("руслан", "руслана", "руслану", "русланом", "руслане"),
+    }
+
+    def _voice_label(self, vid):
+        """Название голоса по идентификатору: kseniya → «Ксения»."""
+        names = {
+            "kseniya": "Ксения", "xenia": "Ксения", "baya": "Бая", "aidar": "Айдар", "eugene": "Евгений",
+            "ru_RU-irina-medium": "Ирина", "ru_RU-natasha-medium": "Наташа", "ru_RU-denis-medium": "Денис",
+            "ru_RU-dmitri-medium": "Дмитрий", "ru_RU-ruslan-medium": "Руслан",
+        }
+        if vid in names:
+            return names[vid]
+        for g, lst in (self.tts_voices or {}).items():
+            for v, label in lst:
+                if v == vid:
+                    nm = label.split("—")[-1].strip()
+                    nm = re.sub(r"\(.*?\)", "", nm).strip()
+                    return nm or vid
+        return vid
+
+    def _voice_aliases(self, vid):
+        al = set(self.VOICE_NAMES.get(vid, ()))
+        al.add(self._voice_label(vid).lower())
+        return al
+
+    def _voice_list_line(self):
+        """Строка для голоса: «Ксения, Бая, Айдар, Евгений» (без повторов)."""
+        seen, out = set(), []
+        for g, lst in (self.tts_voices or {}).items():
+            for v, _label in lst:
+                nm = self._voice_label(v)
+                key = nm.lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append(nm)
+        return ", ".join(out)
+
+    def _voice_index(self, voice=None):
+        out = {}
+        for g, lst in (self.tts_voices or {}).items():
+            for v, label in lst:
+                out[v] = (g, label)
+        return out
+
+    def _find_voice_by_spoken(self, text):
+        """Ищет голос из списка по названию в любой падежной форме: «айдаром», «ксению», «Баю»."""
+        words = re.findall(r"[а-яa-z\-]+", (text or "").lower().replace("ё", "е"))
+        for g, lst in (self.tts_voices or {}).items():
+            for v, _label in lst:
+                if any(w in self._voice_aliases(v) for w in words):
+                    return v
+        return None
+
+    def voice_picking(self):
+        return time.monotonic() < self._voice_pick_until
+
+    def _voice_pick_prompt(self):
+        ids, seen = [], set()
+        for g, lst in (self.tts_voices or {}).items():
+            for v, label in lst:
+                nm = self._voice_label(v)
+                if nm.lower() in seen:
+                    continue
+                seen.add(nm.lower())
+                ids.append((v, nm, label, g))
+        if not ids:
+            return "Голоса для выбора не найдены."
+        parts = []
+        for v, nm, label, g in ids:
+            gname = "мужской" if g == "male" else "женский"
+            cur = ", текущий" if v == self.current_voice else ""
+            parts.append("%s (%s%s)" % (nm, gname, cur))
+        self._voice_pick_until = time.monotonic() + 60.0
+        return "Доступные голоса: %s. Какой голос применить?" % "; ".join(parts)
+
+    def voice_pick_cancel(self):
+        self._voice_pick_until = 0.0
+
+    def _apply_voice_reply(self, vid):
+        """Меняет голос на vid и возвращает ответ (он озвучивается уже новым голосом)."""
+        self._voice_pick_until = 0.0
+        ok = self.set_voice(self._gender_of(vid), vid)
+        nm = self._voice_label(vid)
+        if not ok:
+            return {"reply": "Не удалось применить голос %s." % nm, "actions": [], "ignored": False}
+        self.ui_voice_seq += 1
+        self.ui_voice = {"action": "applied", "voice": vid, "label": nm, "seq": self.ui_voice_seq,
+                         "token": str(time.time()), "time": time.strftime("%H:%M:%S")}
+        return {"reply": "Голос %s применён, здравствуйте!" % nm, "actions": [], "ignored": False,
+                "voice_applied": True}
+
+    def _voice_command(self, tn):
+        """Голосовые команды смены голоса: «поменяй голос» → список голосов, «примени Айдар» → смена голоса."""
+        t = (tn or "").strip()
+        if not t:
+            return None
+        engine = (self.cfg["tts"].get("engine") or "").strip().lower()
+        # --- запрос списка голосов ---
+        if re.fullmatch(
+            r"(?:(?:нажми|нажать|нажимай|жми|надави)\s+(?:на\s+|по\s+)?(?:кнопку\s+)?)?"
+            r"(?:"
+            r"(?:поменяй|поменять|смени|сменить|измени|изменить|выбери|выбрать)\s+голос(?:а)?(?:\s+пожалуйста)?"
+            r"|(?:какие|какой|покажи|показать|назови|назвать|дай|выведи)\s+(?:у\s+тебя\s+)?(?:есть\s+|доступные\s+|сейчас\s+)?голоса?(?:\s+есть)?(?:\s+пожалуйста)?"
+            r"|голоса?\s+есть(?:\s+пожалуйста)?"
+            r"|список\s+голосов(?:\s+пожалуйста)?"
+            r")",
+            t,
+        ):
+            if engine != "silero":
+                return {"reply": "Смена голоса доступна только на движке Silero TTS.", "actions": [], "ignored": False}
+            self.ui_voice_seq += 1
+            self.ui_voice = {"action": "list", "list": [self._voice_label(v) for v in self._voice_ids()],
+                             "seq": self.ui_voice_seq, "token": str(time.time()), "time": time.strftime("%H:%M:%S")}
+            self.ui_seq += 1
+            self.ui_target = {"tab": "p-voice", "fold": "", "name": "Голос и пробуждение", "seq": self.ui_seq,
+                              "time": time.strftime("%H:%M:%S")}
+            return {"reply": self._voice_pick_prompt(), "actions": [], "ignored": False}
+        # --- выбор голоса, пока Ева ждёт ответа «Какой голос применить?» ---
+        if self.voice_picking():
+            vid = self._find_voice_by_spoken(t)
+            if vid:
+                return self._apply_voice_reply(vid)
+            if re.fullmatch(r"(?:отмена|отмени|нет|стоп|хватит|не\s+надо|оставь\s+как\s+есть|оставить\s+как\s+есть|не\s+менять|не\s+меняй)", t):
+                self._voice_pick_until = 0.0
+                return {"reply": "Хорошо, голос оставила прежним.", "actions": [], "ignored": False}
+        # --- сразу названный голос: «поменяй голос на Айдар», «примени голос Бая», «примени Айдар» ---
+        if "голос" in t or re.match(
+            r"^(?:поменяй|поменять|смени|сменить|измени|изменить|поставь|поставить|включи|включить|примени|применить)\s+",
+            t,
+        ):
+            vid = self._find_voice_by_spoken(t)
+            if vid:
+                if engine != "silero":
+                    return {"reply": "Смена голоса доступна только на движке Silero TTS.", "actions": [], "ignored": False}
+                return self._apply_voice_reply(vid)
+        return None
+
+    def _voice_ids(self):
+        ids, seen = [], set()
+        for g, lst in (self.tts_voices or {}).items():
+            for v, _label in lst:
+                nm = self._voice_label(v).lower()
+                if nm in seen:
+                    continue
+                seen.add(nm)
+                ids.append(v)
+        return ids
+
+    def _gender_of(self, vid):
+        for g, lst in (self.tts_voices or {}).items():
+            for v, _label in lst:
+                if v == vid:
+                    return g
+        return "female"
+
     def _people_reload(self):
         self.people = People(self.people_store)
 
     def people_snapshot(self):
         cur = self.people.find_by_name(self._current) if self._current else None
+        left = int(max(0.0, self._enroll_until - time.monotonic()) + 0.999) if self.enrolling() else 0
         return {
             "people": self.people.list(),
             "current": (cur or {}).get("name", ""),
             "max": MAX_PEOPLE,
             "enrolling": self.enrolling(),
+            "enroll_left": left,
+            "enroll_for": self._enroll_for,
             "threshold": round(self.people.threshold, 4),
         }
 
@@ -960,6 +1234,138 @@ class EvaCore:
             self._current = p["name"]
         return True, None
 
+    @staticmethod
+    def _person_forms(name):
+        """Падежные формы имени для распознавания в голосовой команде: Владимир → Владимира, Оля → Олю."""
+        n = (name or "").strip().lower().replace("ё", "е")
+        forms = {n} if n else set()
+        if not n:
+            return forms
+        if n.endswith(("а", "я")):
+            stem = n[:-1]
+            forms.update({
+                stem + "ы", stem + "и", stem + "е", stem + "у", stem + "ю",
+                stem + "ой", stem + "ей", stem + "ою", stem + "ею", stem + "ь",
+            })
+        elif n.endswith("й"):
+            stem = n[:-1]
+            forms.update({stem + "я", stem + "ю", stem + "ем", stem + "е", stem + "и"})
+        elif n.endswith("ь"):
+            stem = n[:-1]
+            forms.update({stem + "я", stem + "ю", stem + "ем", stem + "е", stem + "и"})
+        else:
+            forms.update({n + "а", n + "у", n + "ом", n + "е", n + "ы", n + "и"})
+        return forms
+
+    def _find_person_spoken(self, text):
+        """Ищет человека из списка по имени в любой падежной форме внутри фразы."""
+        words = re.findall(r"[а-яa-z\-]+", (text or "").lower().replace("ё", "е"))
+        for p in self.people.list():
+            for nm in [p.get("name", "")] + list(p.get("aliases") or []):
+                forms = self._person_forms(nm)
+                if any(w in forms for w in words):
+                    return p
+        return None
+
+    def _people_names_line(self):
+        names = [p["name"] for p in self.people.list()]
+        return ", ".join(names) if names else ""
+
+    def _people_command(self, tn):
+        """Голосовые команды раздела «Люди»: знакомство, выбор, удаление и добавление человека."""
+        t = (tn or "").strip()
+        if not t:
+            return None
+        # --- отмена знакомства ---
+        if re.fullmatch(
+            r"(?:(?:отмени|отменить|прекрати|прекратить|останови|остановить|заверши|завершить|стоп)\s+знакомств[оа]|"
+            r"отмена\s+знакомств[ао]|хватит\s+знакомиться|не\s+надо\s+знакомиться)",
+            t,
+        ):
+            self.enroll_cancel()
+            return {"reply": "Хорошо, знакомство отменила.", "actions": [], "ignored": False}
+        # --- запуск знакомства (в т.ч. голосовое нажатие кнопки) ---
+        if re.fullmatch(
+            r"(?:(?:нажми|нажать|нажимай|жми|надави)\s+(?:на\s+|по\s+)?(?:кнопку\s+)?)?"
+            r"(?:(?:начни|начать|запусти|включи|пройди|проведи|открой|открыть|давай|давайте|хочу)\s+)?"
+            r"(?:знакомство(?:\s+с\s+евой)?|знакомиться|познакомиться)",
+            t,
+        ) or re.fullmatch(r"(?:давай|давайте|хочу)\s+познакомимся", t):
+            return {"reply": self.enroll_start(60), "actions": [], "ignored": False}
+        # --- добавление человека без голоса ---
+        if re.fullmatch(
+            r"(?:(?:нажми|нажать|нажимай|жми)\s+(?:на\s+|по\s+)?(?:кнопку\s+)?)?"
+            r"(?:добавь|добавить|заведи|создай|внеси)\s+(?:новое\s+)?(?:имя|человека|профиль)",
+            t,
+        ):
+            return {"reply": "Скажите: «добавь имя Иван» — добавлю человека без голоса.", "actions": [], "ignored": False}
+        ma = re.match(
+            r"^(?:(?:нажми|нажать|нажимай|жми)\s+(?:на\s+|по\s+)?(?:кнопку\s+)?)?"
+            r"(?:добавь|добавить|заведи|создай|внеси)\s+(?:новое\s+)?(?:имя|человека|профиль)\s+(.+)$",
+            t,
+        )
+        if ma:
+            raw_name = ma.group(1).strip(" .,!?")
+            nm = " ".join(w.capitalize() for w in raw_name.split(" ")[:3] if w)
+            p, err = self.people.add(nm)
+            if err:
+                return {"reply": "Не получилось добавить имя: %s." % err, "actions": [], "ignored": False}
+            return {"reply": "Добавила имя %s без голоса. Чтобы записать голос, выберите его текущим и скажите «запиши мой голос»." % p["name"],
+                    "actions": [], "ignored": False}
+        # --- выбор текущего человека ---
+        if re.fullmatch(
+            r"(?:(?:нажми|нажать|нажимай|жми)\s+(?:на\s+|по\s+)?(?:кнопку\s+)?)?"
+            r"(?:выбери|выбрать|выбирай|выберите|сделай\s+текущим|назначь\s+текущим|переключись\s+на|переключи\s+на|переключи)\s+"
+            r"(?:имя|человека|профиль|пользователя)?",
+            t,
+        ):
+            return {"reply": "Назовите имя, например: «выбери Владимир».", "actions": [], "ignored": False}
+        ms = re.match(
+            r"^(?:(?:нажми|нажать|нажимай|жми)\s+(?:на\s+|по\s+)?(?:кнопку\s+)?)?"
+            r"(выбери|выбрать|выбирай|выберите|сделай\s+текущим|назначь\s+текущим|переключись\s+на|переключи\s+на|переключи|текущий)\s+(.+)$",
+            t,
+        )
+        if ms:
+            p = self._find_person_spoken(ms.group(2))
+            if p and self.set_current_person(p["name"]):
+                return {"reply": "Текущий человек — %s." % p["name"], "actions": [], "ignored": False}
+            if ms.group(1).startswith("переключ"):
+                return None
+            names = self._people_names_line()
+            if names:
+                return {"reply": "Не нашла такого человека. В списке: %s." % names, "actions": [], "ignored": False}
+            return {"reply": "Список людей пуст. Скажите «давай знакомиться», чтобы добавить себя.", "actions": [], "ignored": False}
+        # --- удаление человека ---
+        md = re.match(
+            r"^(?:(?:нажми|нажать|нажимай|жми)\s+(?:на\s+|по\s+)?(?:кнопку\s+)?)?"
+            r"(?:удали|удалить|убери|убрать|сотри|стереть)\s+(.+)$",
+            t,
+        )
+        if md:
+            raw = md.group(1).strip()
+            if re.search(r"вопрос|непонятн", raw):
+                return None
+            was_button = t.startswith(("нажми", "нажать", "нажимай", "жми"))
+            explicit = bool(re.match(r"(?:человека|человек|имя|профиль|пользователя|пользователь)\b", raw))
+            raw2 = re.sub(r"^(?:человека|человек|имя|профиль|пользователя|пользователь)\s+", "", raw)
+            raw2 = re.sub(r"\s+из\s+(?:списка\s+людей|списка|людей)$", "", raw2).strip()
+            p = self._find_person_spoken(raw2)
+            if p:
+                nm = p["name"]
+                ok = self.people_remove(p["id"])
+                if ok:
+                    reply = "Удалила человека %s из списка." % nm
+                    if self._current and self._current.lower() == nm.lower():
+                        reply = "Удалила человека %s из списка. Текущий человек теперь не выбран." % nm
+                    return {"reply": reply, "actions": [], "ignored": False}
+                return {"reply": "Не получилось удалить человека %s." % nm, "actions": [], "ignored": False}
+            if explicit or was_button:
+                names = self._people_names_line()
+                if names:
+                    return {"reply": "Не нашла такого человека. В списке: %s." % names, "actions": [], "ignored": False}
+                return {"reply": "Список людей пуст.", "actions": [], "ignored": False}
+        return None
+
     WAKE_ONLY_PHRASES = (
         "Слушаю.",
         "Я здесь.",
@@ -1079,13 +1485,18 @@ class EvaCore:
         out.setdefault("ignored", False)
         if out.get("reply") and not out.get("ignored"):
             out["reply"] = self.personalize(out["reply"])
-            if called_by_name and not out.get("wake_only"):
+            if self.night_mode_enabled() and not out.get("voice_applied"):
+                out["reply"] = self._night_short(out["reply"])
+            if called_by_name and not out.get("wake_only") and not out.get("voice_applied"):
                 body = out["reply"]
                 if body[:1].isupper() and (len(body) < 2 or not body[1].isupper()):
                     body = body[0].lower() + body[1:]
                 out["reply"] = "Ева, " + body
                 out["voice_prefix"] = "Ева,"
                 out["voice_pause_s"] = 2.0
+        if out.get("reply") and not out.get("ignored"):
+            self._last_reply = out["reply"]
+            self._last_reply_ts = time.time()
         if not out.get("ignored") and not out.get("donno") and out.get("reply"):
             unanswered = out.get("llm") and (self._is_uncertain(out["reply"]) or not (out.get("reply") or "").strip())
             if unanswered:
@@ -1112,7 +1523,35 @@ class EvaCore:
             }
         return self._image.get("seq")
 
+    _STOP_WORDS = ("стоп", "хватит", "достаточно", "замолчи", "заткнись", "отстань", "перестань", "тихо", "помолчи")
+
+    def is_stop(self, text):
+        """Слова «стоп», «хватит», «замолчи», «перестань» — остановить ответ и чтение."""
+        t = (text or "").strip().lower().replace("ё", "е")
+        t = re.sub(r"[^а-яa-z\s]", " ", t)
+        t = re.sub(r"\s+", " ", t).strip()
+        has, rest = self.split_wake(t)
+        if has:
+            t = rest.strip()
+        if not t:
+            return False
+        return any(re.search(r"^(?:ева\s+)?%s(?:\s+ева)?$" % w, t) for w in self._STOP_WORDS) or bool(
+            re.search(r"^(?:стоп|хватит|перестань|замолчи|помолчи)\s+(?:ева|еа|ево|евочка)?$", t))
+
+    def _repeat_command(self, tn):
+        """«повтори», «скажи ещё раз» — повторить последний ответ."""
+        if re.fullmatch(r"(?:повтори|повторить|повтори пожалуйста|скажи еще раз|скажи еще раз пожалуйста|еще раз|повтори еще раз)", tn):
+            if self._last_reply:
+                return {"reply": self._last_reply, "actions": [], "ignored": False}
+            return {"reply": "Мне пока нечего повторять.", "actions": [], "ignored": False}
+        return None
+
     def _dispatch(self, text):
+        tn = self._norm_pc_text(text)
+        if self.voice_picking():
+            vc = self._voice_command(tn)
+            if vc is not None:
+                return vc
         greet = self.parse_greeting(text)
         if greet:
             known = self.switch_person(greet)
@@ -1122,6 +1561,18 @@ class EvaCore:
                 "reply": "Здравствуйте! Я не знаю имени %s. Давайте познакомимся — нажмите «Знакомство с Евой» в панели." % greet,
                 "actions": [], "ignored": False,
             }
+        rep = self._repeat_command(tn)
+        if rep is not None:
+            return rep
+        if re.fullmatch(r"(?:забудь|очисти|сбрось|сотри)\s+(?:контекст|историю|память диалога|разговор|диалог)", tn):
+            self.llm.clear_history()
+            return {"reply": "Хорошо, забыла контекст разговора.", "actions": [], "ignored": False}
+        pp = self._people_command(tn)
+        if pp is not None:
+            return pp
+        vc = self._voice_command(tn)
+        if vc is not None:
+            return vc
         ui = self._parse_ui_command(text)
         if ui:
             tab, fold, name = ui
@@ -1136,7 +1587,7 @@ class EvaCore:
                              "token": str(time.time()), "time": time.strftime("%H:%M:%S")}
             return {"reply": "Нажимаю кнопку «%s»." % bname, "actions": [], "ignored": False}
         tn = self._norm_pc_text(text)
-        if re.fullmatch(r"(?:запиши|запомни|сохрани|зарегистрируй)\s+(?:мой|мою)?\s*голос(?:\s+пожалуйста)?", tn):
+        if re.fullmatch(r"(?:запиши|запомни|сохрани|зарегистрируй)\s+(?:мой|мою)?\s*(?:голос|голосок)(?:\s+пожалуйста)?", tn):
             return {"reply": self.enroll_voice_start(), "actions": [], "ignored": False}
         de = self._delete_unknown_by_number(tn)
         if de is not None:
@@ -1281,9 +1732,6 @@ class EvaCore:
         ("громкость применить", "vol-apply", "Применить"),
         ("применить голос", "v-apply", "Применить голос"),
         ("сохранить слово", "w-save", "Сохранить слово"),
-        ("знакомство с евой", "pl-enroll", "Знакомство с Евой"),
-        ("знакомство", "pl-enroll", "Знакомство с Евой"),
-        ("добавить имя", "pl-add", "Добавить имя"),
         ("добавить розетку", "p-add", "Добавить розетку"),
         ("найти розетку", "plug-find", "Найти розетку"),
         ("спросить", "send", "Спросить"),

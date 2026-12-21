@@ -26,6 +26,22 @@ class WebApp:
         except Exception:
             return False, []
 
+    def say(self, text):
+        """Озвучивает фразу через активный голосовой режим: «Компьютер» (микрофон/динамик ПК) и/или плату ESP32."""
+        said_pc = False
+        pc = getattr(self.core, "pc_voice", None)
+        if pc is not None and getattr(pc, "active", False):
+            try:
+                said_pc = bool(pc.say(text))
+            except Exception:
+                log.exception("Не удалось озвучить фразу на ПК")
+        said_dev = False
+        try:
+            said_dev = bool(self.hub.broadcast_say(text))
+        except Exception:
+            log.exception("Не удалось озвучить фразу на плате")
+        return (said_pc or said_dev), said_pc, said_dev
+
     def status(self):
         ok, names = self.ollama_status()
         cc = self.core.commands
@@ -61,9 +77,11 @@ class WebApp:
             "people": self.core.people_snapshot(),
             "ui": getattr(self.core, "ui_target", None),
             "ui_click": getattr(self.core, "ui_click", None),
+            "ui_voice": getattr(self.core, "ui_voice", None),
             "answer_media": self.core.image_info(),
             "voice_mode": self.core.voice_mode,
             "modes": self.core.modes_snapshot(),
+            "phrases": self.core.phrases.phrase_snapshot(),
             "cough_train": self.core.cough_train.snapshot(),
             "voice_mode_available": bool(getattr(self.core, "pc_voice", None) is not None),
             "pc_voice": (self.core.pc_voice.status() if getattr(self.core, "pc_voice", None) is not None else {"active": False, "error": ""}),
@@ -173,6 +191,10 @@ class _Handler(BaseHTTPRequestHandler):
                     self.send_header("Cache-Control", "no-store")
                     self.end_headers()
                     self.wfile.write(jpeg)
+            elif path == "/api/update/check":
+                from .update import check_update
+                res = check_update()
+                self._send_json(200, res)
             elif path == "/api/camera.jpg":
                 jpeg = app.core.vision.latest_jpeg()
                 if jpeg is None:
@@ -256,11 +278,14 @@ class _Handler(BaseHTTPRequestHandler):
             elif path == "/api/people/enroll":
                 if body.get("stop"):
                     app.core.enroll_cancel()
-                    self._send_json(200, {"ok": True, "stopped": True})
+                    said, said_pc, said_dev = app.say("Хорошо, знакомство отменила.")
+                    self._send_json(200, {"ok": True, "stopped": True, "said": said,
+                                          "said_pc": said_pc, "said_dev": said_dev})
                 else:
                     greeting = app.core.enroll_start(60)
-                    said = app.hub.broadcast_say(greeting)
-                    self._send_json(200, {"ok": True, "greeting": greeting, "said": said})
+                    said, said_pc, said_dev = app.say(greeting)
+                    self._send_json(200, {"ok": True, "greeting": greeting, "said": said,
+                                          "said_pc": said_pc, "said_dev": said_dev})
             elif path == "/api/people/add":
                 p, err = app.core.people.add(body.get("name"), body.get("aliases"))
                 self._send_json(200, {"ok": err is None, "person": p, "error": err})
@@ -285,6 +310,23 @@ class _Handler(BaseHTTPRequestHandler):
             elif path == "/api/modes":
                 modes = app.core.set_modes(body)
                 self._send_json(200, {"ok": True, "modes": modes})
+            elif path == "/api/modes/phrases":
+                data = app.core.set_modes({"phrases": body.get("phrases") or {}})
+                self._send_json(200, {"ok": True, "modes": data, "phrases": app.core.phrases.phrase_snapshot()})
+            elif path == "/api/modes/phrase_reset":
+                key = str(body.get("key") or "").strip()
+                cur = app.core.phrases.custom_snapshot()
+                cur.pop(key, None)
+                app.core.phrases.set_custom(cur)
+                data = app.core.set_modes({"phrases": {}})
+                self._send_json(200, {"ok": True, "modes": data, "phrases": app.core.phrases.phrase_snapshot()})
+            elif path == "/api/update/apply":
+                from .update import apply_update
+                from .system import schedule_restart
+                res = apply_update()
+                if res.get("ok") and res.get("updated"):
+                    res["restart"] = schedule_restart(1.5)
+                self._send_json(200, res)
             elif path == "/api/modes/train":
                 kind = str(body.get("kind") or "cough").strip().lower()
                 seconds = body.get("seconds") or 4.0

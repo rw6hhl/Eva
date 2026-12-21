@@ -29,16 +29,22 @@ def normalize_phrase(text):
 
 
 POLITE_RULES = (
+    ("hello", re.compile(r"^(?:здравствуйте|здравствуй|привет|приветствую|доброго времени суток|доброго здоровья)$")),
     ("thanks", re.compile(
         r"^(?:спасибо|спасибочки|благодарю|спасибо большое|большое спасибо|спасибо тебе|"
         r"спасибо тебе большое|благодарю тебя|спасибо огромное|огромное спасибо|"
-        r"спасибо вам|спасибо вам большое|благодарю вас)$")),
+        r"спасибо вам|спасибо вам большое|благодарю вас|спасибо за помощь|благодарю за помощь|"
+        r"спасибо за работу)$")),
+    ("nothanks", re.compile(r"^(?:не за что|незачто)$")),
     ("sorry", re.compile(r"^(?:извини|извините|прости|простите|извиняюсь)$")),
     ("appetit", re.compile(r"^приятного аппетита$")),
     ("health", re.compile(r"^(?:будь здорова|будьте здоровы)$")),
-    ("morning", re.compile(r"^доброе утро$")),
+    ("nazdorovye", re.compile(r"^на здоровье$")),
+    ("par", re.compile(r"^с легким паром$")),
+    ("morning", re.compile(r"^(?:доброе утро|с добрым утром)$")),
     ("day", re.compile(r"^добрый день$")),
     ("evening", re.compile(r"^добрый вечер$")),
+    ("evening_wish", re.compile(r"^(?:приятного вечера|хорошего вечера)$")),
     ("night", re.compile(r"^(?:спокойной ночи|доброй ночи)$")),
     ("farewell", re.compile(
         r"^(?:до свидания|до встречи|всего доброго|всего хорошего|прощай|прощайте|пока|счастливо)$")),
@@ -49,13 +55,18 @@ POLITE_RULES = (
 )
 
 POLITE_PHRASES = {
-    "thanks": ["Пожалуйста!", "Не за что!", "Всегда пожалуйста!", "На здоровье!"],
+    "hello": ["Здравствуйте! Рада вас слышать.", "Здравствуйте! Чем могу помочь?", "Доброго времени суток!"],
+    "thanks": ["Пожалуйста!", "Не за что!", "Всегда пожалуйста!", "На здоровье!", "Всегда рада помочь!"],
+    "nothanks": ["Пожалуйста!", "Обращайтесь!", "Рада была помочь!"],
     "sorry": ["Ничего страшного!", "Всё в порядке!", "Не переживайте!"],
     "appetit": ["Спасибо! И вам приятного аппетита!", "Спасибо! Приятного аппетита!"],
     "health": ["Спасибо!", "Спасибо большое!"],
-    "morning": ["Доброе утро! Хорошего дня!", "Доброе утро!"],
+    "nazdorovye": ["Спасибо!", "Кушайте на здоровье!"],
+    "par": ["Спасибо! С лёгким паром!", "С лёгким паром!"],
+    "morning": ["Доброе утро! Хорошего дня!", "Доброе утро!", "С добрым утром!"],
     "day": ["Добрый день! Хорошего настроения!", "Добрый день!"],
     "evening": ["Добрый вечер! Приятного вечера!", "Добрый вечер!"],
+    "evening_wish": ["Спасибо! И вам приятного вечера!", "Приятного вечера!"],
     "night": ["Спокойной ночи! Сладких снов!", "Спокойной ночи!"],
     "farewell": ["До встречи!", "Всего доброго! До встречи!", "До свидания!"],
     "howru": ["Всё хорошо, спасибо! А у вас как дела?", "Всё замечательно, спасибо! А как ваши дела?"],
@@ -76,7 +87,52 @@ EVENT_PHRASES = {
         "Апчхи! Будьте здоровы!",
         "Будьте здоровы! Только не простудитесь.",
     ],
+    "laugh": [
+        "Рада, что вам весело!",
+        "Улыбаюсь вместе с вами!",
+        "Хорошее настроение — это здорово!",
+    ],
+    "hmm": [
+        "Вы что-то задумались?",
+        "Я слушаю.",
+        "О чём думаете?",
+    ],
+    "yawn": [
+        "Вы, кажется, устали. Отдохните немного.",
+        "Скучно вам? Я могу рассказать что-нибудь интересное.",
+    ],
+    "whistle": [
+        "Как красиво!",
+        "Ух ты, свистите!",
+    ],
 }
+
+PHRASE_GROUPS = (
+    ("hello", "Вежливость: приветствие"),
+    ("thanks", "Вежливость: «спасибо»"),
+    ("nothanks", "Вежливость: «не за что»"),
+    ("sorry", "Вежливость: «извините»"),
+    ("appetit", "Вежливость: «приятного аппетита»"),
+    ("health", "Вежливость: «будьте здоровы»"),
+    ("nazdorovye", "Вежливость: «на здоровье»"),
+    ("par", "Вежливость: «с лёгким паром»"),
+    ("morning", "Вежливость: утро"),
+    ("day", "Вежливость: день"),
+    ("evening", "Вежливость: вечер"),
+    ("evening_wish", "Вежливость: «приятного вечера»"),
+    ("night", "Вежливость: «спокойной ночи»"),
+    ("farewell", "Вежливость: прощание"),
+    ("howru", "Вежливость: «как дела»"),
+    ("praise", "Вежливость: похвала"),
+    ("luck", "Вежливость: «удачи»"),
+    ("cough", "Звуки: кашель"),
+    ("sneeze", "Звуки: чихание"),
+    ("laugh", "Звуки: смех"),
+    ("hmm", "Звуки: «хм»"),
+    ("yawn", "Звуки: зевота"),
+    ("whistle", "Звуки: свист"),
+    ("reminder", "Режим напоминания"),
+)
 
 REMINDER_PHRASES = [
     "Ева на связи.",
@@ -90,6 +146,10 @@ REMINDER_PHRASES = [
 
 SNEEZE_TEXT_RE = re.compile(r"^(?:апчхи+|апчи+|ачхи+|пчхи+|чих|чихаю|чихание|чихнул|чихнула|чихать|чихну)$")
 COUGH_TEXT_RE = re.compile(r"^(?:кх+|кхм+|кхе+|кха+|кашель|кашляю|кашлянул|кашлянула|кашлять|кашляну)$")
+LAUGH_TEXT_RE = re.compile(r"^(?:а?х[аеи]\s?){2,}$|^(?:смех|смешно|смеюсь|смеется|смеются|хихикаю|хохочу|ахаха|ахахаха|хаха|хахаха)$")
+YAWN_TEXT_RE = re.compile(r"^(?:зевок|зеваю|зевнул|зевнула|зевнуть|зевота|зевая)$")
+WHISTLE_TEXT_RE = re.compile(r"^(?:свист|свистит|свистнул|свистнула|свистеть|свищу)$")
+HMM_TEXT_RE = re.compile(r"^(?:хм+|задумался|задумалась)$")
 
 NOISE_FLAT = 0.09
 NOISE_CEN = 1000.0
@@ -116,6 +176,14 @@ def detect_sound_text(text):
         return "sneeze"
     if COUGH_TEXT_RE.match(t):
         return "cough"
+    if LAUGH_TEXT_RE.match(t):
+        return "laugh"
+    if YAWN_TEXT_RE.match(t):
+        return "yawn"
+    if WHISTLE_TEXT_RE.match(t):
+        return "whistle"
+    if HMM_TEXT_RE.match(t):
+        return "hmm"
     return None
 
 
@@ -205,32 +273,78 @@ def extract_sound_features(pcm):
 
 
 class PhraseBook:
-    """Фразы режимов: выбор без повтора одной и той же фразы два раза подряд."""
+    """Фразы режимов: выбор без повтора одной и той же фразы два раза подряд, свои фразы из настроек."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._last = {}
+        self._custom = {}
+
+    def set_custom(self, data):
+        out = {}
+        if isinstance(data, dict):
+            for k, v in data.items():
+                if isinstance(v, str):
+                    items = [x.strip() for x in re.split(r"[\r\n;]+", v) if x.strip()]
+                elif isinstance(v, list):
+                    items = [str(x).strip() for x in v if str(x).strip()]
+                else:
+                    continue
+                items = items[:30]
+                if items:
+                    out[str(k)] = items
+        with self._lock:
+            self._custom = out
+
+    def custom_snapshot(self):
+        with self._lock:
+            return dict(self._custom)
+
+    @staticmethod
+    def _defaults(key):
+        if key in POLITE_PHRASES:
+            return list(POLITE_PHRASES[key])
+        if key in EVENT_PHRASES:
+            return list(EVENT_PHRASES[key])
+        if key == "reminder":
+            return list(REMINDER_PHRASES)
+        return []
 
     def _pick(self, key, phrases):
-        if not phrases:
-            return ""
         with self._lock:
+            custom = self._custom.get(str(key))
+            if custom:
+                phrases = custom
+            else:
+                phrases = list(phrases or [])
+            if not phrases:
+                return ""
             if len(phrases) == 1:
                 return phrases[0]
             last = self._last.get(key)
-            cand = [p for p in phrases if p != last] or list(phrases)
+            cand = [p for p in phrases if p != last] or phrases
             choice = random.choice(cand)
             self._last[key] = choice
             return choice
 
     def polite(self, kind):
-        return self._pick("polite:" + str(kind), POLITE_PHRASES.get(kind) or [])
+        return self._pick(kind, self._defaults(kind) if kind in POLITE_PHRASES else [])
 
     def event(self, kind):
-        return self._pick("event:" + str(kind), EVENT_PHRASES.get(kind) or [])
+        return self._pick(kind, self._defaults(kind) if kind in EVENT_PHRASES else [])
 
     def reminder(self):
         return self._pick("reminder", REMINDER_PHRASES)
+
+    def phrase_snapshot(self):
+        """Список категорий фраз для редактора в панели: ключ, название, действующие фразы."""
+        with self._lock:
+            custom = dict(self._custom)
+        out = []
+        for key, label in PHRASE_GROUPS:
+            phrases = custom.get(key) or self._defaults(key)
+            out.append({"key": key, "label": label, "phrases": list(phrases or []), "custom": bool(custom.get(key))})
+        return out
 
 
 class CoughTrainer:

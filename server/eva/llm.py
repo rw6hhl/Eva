@@ -20,6 +20,12 @@ class Llm:
         }
         self.system = cfg["system_prompt"]
         self.max_history = int(oc.get("history_messages", 0))
+        if self.max_history <= 0:
+            self.max_history = int(oc.get("context_messages", 4))
+        self.history = []
+
+    def clear_history(self):
+        """Забыть контекст диалога (реплики последних вопросов и ответов)."""
         self.history = []
 
     def warmup(self):
@@ -48,7 +54,8 @@ class Llm:
         if image_jpeg:
             use_model = self.vision_model or self.model
             user_msg["images"] = [base64.b64encode(image_jpeg).decode("ascii")]
-        messages = [{"role": "system", "content": self.system}] + self.history + [user_msg]
+        hist = self.history[-self.max_history:] if self.max_history > 0 else []
+        messages = [{"role": "system", "content": self.system}] + hist + [user_msg]
         payload = {
             "model": use_model,
             "messages": messages,

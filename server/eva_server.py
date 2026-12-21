@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import logging
+import random
 import sys
 import time
 import webbrowser
@@ -16,14 +17,36 @@ from eva.ws_server import serve_forever
 async def reminder_loop(core, hub):
     """Режим напоминания: если долго не было запросов — Ева сама напоминает о себе."""
     log = logging.getLogger("eva.reminder")
+    consec = 0
+    interval = None
+    last_activity_seen = float(getattr(core, "last_activity", time.time()))
     while True:
         await asyncio.sleep(5)
         try:
-            rem = core.modes_snapshot().get("reminder") or {}
-            if not rem.get("enabled"):
+            modes = core.modes_snapshot()
+            rem = modes.get("reminder") or {}
+            if not rem.get("enabled") or bool((modes.get("silent") or {}).get("enabled")):
+                consec = 0
+                interval = None
+                last_activity_seen = float(getattr(core, "last_activity", time.time()))
                 continue
-            idle_seconds = float(rem.get("idle_minutes") or 10) * 60.0
-            if time.time() - getattr(core, "last_activity", time.time()) < idle_seconds:
+            now = time.time()
+            la = float(getattr(core, "last_activity", now))
+            if la > last_activity_seen + 0.5:
+                consec = 0
+                interval = None
+                last_activity_seen = la
+            base = float(rem.get("idle_minutes") or 10) * 60.0
+            if interval is None:
+                interval = random.uniform(base, base * 2.0) if rem.get("randomize") else base
+            if now - la < interval:
+                continue
+            if core.quiet_hours_active():
+                continue
+            if consec >= 3:
+                consec = 0
+                interval = base * 3.0
+                log.info("Режим напоминания: пауза после трёх напоминаний подряд")
                 continue
             pc = getattr(core, "pc_voice", None)
             pc_ok = bool(pc is not None and getattr(pc, "active", False))
@@ -39,6 +62,9 @@ async def reminder_loop(core, hub):
             if not said and dev_ok:
                 said = bool(hub.broadcast_say(reply))
             if said:
+                consec += 1
+                interval = None
+                last_activity_seen = float(getattr(core, "last_activity", time.time()))
                 log.info("Режим напоминания: %s", reply)
             else:
                 log.warning("Режим напоминания: не удалось озвучить фразу")

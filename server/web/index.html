@@ -178,8 +178,10 @@
       <div class="row">
         <button id="mon-clear">Очистить монитор</button>
         <button id="srv-restart">Перегрузить сервер</button>
+        <button class="primary" id="update-check">Проверить обновление</button>
         <span class="hint" id="mon-count"></span>
       </div>
+      <div class="hint" id="update-msg"></div>
       <div class="row" style="margin-top:8px">
         <b>Приём запросов:</b>
         <button class="mode-btn" id="mode-esp32" data-mode="esp32">ESP32</button>
@@ -364,7 +366,7 @@
       <div class="mode-card">
         <h3>Режим вежливости <span class="mode-tag" id="mode-politeness-tag">выключен</span></h3>
         <label class="mode-switch"><input type="checkbox" id="mode-politeness"> Режим включён</label>
-        <div class="hint">Ева вежливо реагирует на звуки и слова: кашляете — «Не болейте, пожалуйста!», чихаете — «Будьте здоровы!», а на «спасибо», «извините», «приятного аппетита», «доброе утро», «спокойной ночи», «до свидания», «как дела» и другие вежливые фразы отвечает по-доброму. Кашель и чихание ловятся по звуку микрофона (без слова «Ева»), а также по словам «апчхи», «кх» из распознавания речи.</div>
+        <div class="hint">Ева вежливо реагирует на звуки и слова: кашляете — «Не болейте, пожалуйста!», чихаете — «Будьте здоровы!», смеётесь, зеваете, свистите. А на «здравствуйте», «спасибо», «не за что», «извините», «приятного аппетита», «с лёгким паром», «на здоровье», «доброе утро», «спокойной ночи», «до свидания», «как дела» и другие вежливые фразы отвечает по-доброму. Кашель, чихание, смех, зевота и свист ловятся по звуку микрофона (без слова «Ева»), а также по словам из распознавания речи.</div>
       </div>
 
       <div class="mode-card">
@@ -374,8 +376,27 @@
           <span>Напоминать, если нет запросов:</span>
           <input type="number" id="mode-reminder-min" min="1" max="720" step="1" value="10" style="width:90px">
           <span>минут</span>
+          <label class="mode-switch"><input type="checkbox" id="mode-reminder-random"> случайный интервал (от N до 2N минут)</label>
         </div>
-        <div class="hint">Если долго не было запросов, Ева сама напоминает о себе: «Ева на связи», «Ох-ох-ох, вы опять про меня забыли» и другие фразы. Озвучивается в активный канал: микрофон/динамик компьютера (режим «Компьютер») или плата ESP32.</div>
+        <div class="row">
+          <span>Тихие часы (не напоминать): с</span>
+          <input type="time" id="mode-reminder-qs" value="23:00">
+          <span>по</span>
+          <input type="time" id="mode-reminder-qe" value="08:00">
+        </div>
+        <div class="hint">Если долго не было запросов, Ева сама напоминает о себе: «Ева на связи», «Ох-ох-ох, вы опять про меня забыли» и другие фразы. Озвучивается в активный канал: микрофон/динамик компьютера (режим «Компьютер») или плата ESP32. В тихие часы и после трёх напоминаний подряд без ответа — пауза.</div>
+      </div>
+
+      <div class="mode-card">
+        <h3>Режим «Тишина / Не беспокоить» <span class="mode-tag" id="mode-silent-tag">выключен</span></h3>
+        <label class="mode-switch"><input type="checkbox" id="mode-silent"> Режим включён</label>
+        <div class="hint">Ева не отвечает и не озвучивает напоминания и вежливые реакции на звуки — запросы только записываются в монитор («Пропущен: режим «Тишина»»). Позвонить ей по текстовой панели можно по-прежнему.</div>
+      </div>
+
+      <div class="mode-card">
+        <h3>Ночной режим <span class="mode-tag" id="mode-night-tag">выключен</span></h3>
+        <label class="mode-switch"><input type="checkbox" id="mode-night"> Режим включён</label>
+        <div class="hint">После 23:00 отвечать короче: Ева произносит только первое предложение ответа (до 160 символов), без длинных пояснений — тихо и по делу.</div>
       </div>
 
       <div class="mode-card">
@@ -402,6 +423,15 @@
         <label class="mode-switch"><input type="checkbox" id="mode-multi-people"> Режим включён</label>
         <div class="hint">Ева слушает выбранных людей в одной комнате и игнорирует остальных (радио, телевизор, посторонние голоса). Отметьте, кто может с ней разговаривать — голос должен быть записан в разделе «Люди».</div>
         <div class="row" id="multi-people-list" style="flex-wrap:wrap; gap:10px"></div>
+      </div>
+
+      <div class="mode-card">
+        <h3>Редактор фраз режимов</h3>
+        <div class="hint">Свои фразы вместо стандартных: каждая фраза с новой строки. Пустое поле — используется стандартный набор. Изменения сразу попадают в Еву.</div>
+        <div id="phrases-editor" style="margin-top:8px"></div>
+        <div class="row" style="margin-top:8px">
+          <span class="hint" id="phrases-msg"></span>
+        </div>
       </div>
 
       <div class="row" style="margin-top:12px">
@@ -654,6 +684,22 @@ function applyUi(ui) {
   }
 }
 
+function applyVoiceUi(uv) {
+  if (!uv) return;
+  const token = String(uv.token || uv.seq || "");
+  if (!token) return;
+  if (localStorage.getItem("eva_ui_voice_token") === token) return;
+  localStorage.setItem("eva_ui_voice_token", token);
+  const msg = document.getElementById("v-msg");
+  if (uv.action === "list") {
+    if (msg) msg.textContent = "Какой голос применить? Доступно: " + ((uv.list || []).join(", ") || "—");
+  } else if (uv.action === "applied") {
+    window.__voiceFilled = false;
+    if (msg) msg.textContent = "Голос применён: " + (uv.label || uv.voice || "");
+    refresh();
+  }
+}
+
 function applyUiClick(uc) {
   if (!uc || !uc.id) return;
   const token = String(uc.token || uc.seq || "");
@@ -821,6 +867,7 @@ async function refresh() {
     setText("hdr-sub", "монитор и управление · Windows 10 - Версия V" + (s.version || "—"));
     applyUi(s.ui);
     applyUiClick(s.ui_click);
+    applyVoiceUi(s.ui_voice);
     if (typeof s.pan === "number") { pan = s.pan; tilt = s.tilt; }
     document.getElementById("pan").textContent = pan;
     document.getElementById("tilt").textContent = tilt;
@@ -846,6 +893,7 @@ async function refresh() {
     renderPeople(s.people);
     renderVoiceMode(s);
     renderModes(s.modes, s.people);
+    renderPhrases(s.phrases);
     renderCoughTrain(s.cough_train);
   } catch (e) {
     console.warn("refresh:", e);
@@ -867,6 +915,51 @@ document.getElementById("vol-apply").addEventListener("click", async () => {
 document.getElementById("mon-clear").addEventListener("click", async () => {
   await getJSON("/api/monitor/clear", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
   refresh();
+});
+
+document.getElementById("update-check").addEventListener("click", async () => {
+  const btn = document.getElementById("update-check");
+  const msg = document.getElementById("update-msg");
+  btn.disabled = true;
+  msg.textContent = "Проверяю обновления на GitHub…";
+  try {
+    const d = await getJSON("/api/update/check");
+    if (!d.ok) { msg.textContent = "Ошибка проверки: " + (d.error || ""); btn.disabled = false; return; }
+    if (!d.update_available) {
+      if (d.local_ahead) msg.textContent = "Локальная версия V" + d.current_version + " новее, чем на GitHub (впереди на " + d.ahead + " коммитов) — обновление не нужно.";
+      else if (d.diverged) msg.textContent = "Версии разошлись (локально впереди: " + d.ahead + ", на GitHub новее: " + d.behind + "). Нужно ручное обновление.";
+      else msg.textContent = "Обновлений нет: установлена последняя версия V" + d.current_version + " (коммит " + d.current_commit + ").";
+      btn.disabled = false;
+      return;
+    }
+    const newV = d.remote_version || d.remote_commit;
+    if (!confirm("Найдено обновление: V" + newV + " (" + (d.remote_message || "") + ").\nУстановить сейчас? Файлы данных сохранятся, сервер перезапустится.")) {
+      msg.textContent = "Доступно обновление V" + newV + ".";
+      btn.disabled = false;
+      return;
+    }
+    msg.textContent = "Скачиваю и применяю обновление V" + newV + "…";
+    const r = await getJSON("/api/update/apply", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+    if (!r.ok) { msg.textContent = "Ошибка обновления: " + (r.error || ""); btn.disabled = false; return; }
+    if (!r.updated) { msg.textContent = r.message || "Обновление не требуется."; btn.disabled = false; refresh(); return; }
+    msg.textContent = "Обновление V" + r.new_version + " установлено — перезапускаю сервер…";
+    let tries = 0;
+    const timer = setInterval(async () => {
+      tries++;
+      try {
+        const s = await getJSON("/api/status");
+        if (s.version === r.new_version || tries > 90) {
+          clearInterval(timer);
+          msg.textContent = "Сервер обновлён до V" + s.version + ". Обновляю страницу…";
+          setTimeout(() => location.reload(), 800);
+        } else {
+          msg.textContent = "Перезапускаю сервер… (" + tries + ")";
+        }
+      } catch (e) {
+        msg.textContent = "Перезапускаю сервер… " + tries + " с";
+      }
+    }, 2000);
+  } catch (e) { msg.textContent = "Ошибка: " + e; btn.disabled = false; }
 });
 
 document.getElementById("srv-restart").addEventListener("click", async () => {
@@ -1038,25 +1131,41 @@ function renderModes(m, people) {
   const rem = !!(m.reminder && m.reminder.enabled);
   const vl = !!(m.voice_lock && m.voice_lock.enabled);
   const mp = !!(m.multi_people && m.multi_people.enabled);
+  const sl = !!(m.silent && m.silent.enabled);
+  const nm = !!(m.night_mode && m.night_mode.enabled);
   const allowed = (m.multi_people && m.multi_people.allowed) || [];
   const cp = document.getElementById("mode-politeness");
   const cr = document.getElementById("mode-reminder");
   const cv = document.getElementById("mode-voice-lock");
   const cm = document.getElementById("mode-multi-people");
+  const cs = document.getElementById("mode-silent");
+  const cn = document.getElementById("mode-night");
   const mi = document.getElementById("mode-reminder-min");
+  const mr = document.getElementById("mode-reminder-random");
+  const mqs = document.getElementById("mode-reminder-qs");
+  const mqe = document.getElementById("mode-reminder-qe");
   if (cp) cp.checked = pol;
   if (cr) cr.checked = rem;
   if (cv) cv.checked = vl;
   if (cm) cm.checked = mp;
+  if (cs) cs.checked = sl;
+  if (cn) cn.checked = nm;
   if (mi) mi.value = (m.reminder && m.reminder.idle_minutes) ? m.reminder.idle_minutes : 10;
+  if (mr) mr.checked = !!(m.reminder && m.reminder.randomize);
+  if (mqs) mqs.value = (m.reminder && m.reminder.quiet_start) || "23:00";
+  if (mqe) mqe.value = (m.reminder && m.reminder.quiet_end) || "08:00";
   const tp = document.getElementById("mode-politeness-tag");
   const tr = document.getElementById("mode-reminder-tag");
   const tv = document.getElementById("mode-voice-lock-tag");
   const tm = document.getElementById("mode-multi-people-tag");
+  const ts = document.getElementById("mode-silent-tag");
+  const tn = document.getElementById("mode-night-tag");
   if (tp) { tp.textContent = pol ? "включён" : "выключен"; tp.classList.toggle("on", pol); }
   if (tr) { tr.textContent = rem ? "включён" : "выключен"; tr.classList.toggle("on", rem); }
   if (tv) { tv.textContent = vl ? "включён" : "выключен"; tv.classList.toggle("on", vl); }
   if (tm) { tm.textContent = mp ? "включён" : "выключен"; tm.classList.toggle("on", mp); }
+  if (ts) { ts.textContent = sl ? "включён" : "выключен"; ts.classList.toggle("on", sl); }
+  if (tn) { tn.textContent = nm ? "включён" : "выключен"; tn.classList.toggle("on", nm); }
   const box = document.getElementById("multi-people-list");
   if (box) {
     if (!ppl.length) {
@@ -1073,6 +1182,55 @@ function renderModes(m, people) {
   }
 }
 
+function renderPhrases(list) {
+  const box = document.getElementById("phrases-editor");
+  if (!box || !list || !list.length) return;
+  window.__phrases = list;
+  const sig = list.map(p => p.key + "|" + (p.phrases || []).join("¶") + "|" + (p.custom ? "1" : "0")).join("≈");
+  if (window.__phrasesSig === sig) return;
+  window.__phrasesSig = sig;
+  const selOld = document.getElementById("ph-key");
+  const curSel = selOld ? selOld.value : list[0].key;
+  box.innerHTML = '<div class="row"><select id="ph-key" style="max-width:420px">' +
+    list.map(p => '<option value="' + escAttr(p.key) + '"' + (p.key === curSel ? " selected" : "") + ">" + esc(p.label) + (p.custom ? " (свои)" : "") + "</option>").join("") +
+    '</select><button id="ph-save" class="primary">Сохранить фразы</button><button id="ph-reset">Вернуть стандартные</button></div>' +
+    '<textarea id="ph-text" style="width:100%; min-height:90px; margin-top:6px"></textarea>';
+  const sel = document.getElementById("ph-key");
+  const ta = document.getElementById("ph-text");
+  const fill = () => {
+    const it = (window.__phrases || []).find(x => x.key === sel.value);
+    ta.value = it ? (it.phrases || []).join("\n") : "";
+  };
+  sel.addEventListener("change", fill);
+  fill();
+  document.getElementById("ph-save").addEventListener("click", async () => {
+    const key = sel.value;
+    const msg = document.getElementById("phrases-msg");
+    try {
+      const d = await getJSON("/api/modes/phrases", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({phrases: {[key]: ta.value}})});
+      if (d.ok) {
+        window.__phrasesSig = null;
+        if (msg) msg.textContent = "Фразы сохранены.";
+        renderPhrases(d.phrases);
+        refresh();
+      } else if (msg) msg.textContent = "Ошибка: " + (d.error || "не сохранено");
+    } catch (e) { if (msg) msg.textContent = "Ошибка: " + e; }
+  });
+  document.getElementById("ph-reset").addEventListener("click", async () => {
+    const key = sel.value;
+    const msg = document.getElementById("phrases-msg");
+    try {
+      const d = await getJSON("/api/modes/phrase_reset", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({key: key})});
+      if (d.ok) {
+        window.__phrasesSig = null;
+        if (msg) msg.textContent = "Возвращены стандартные фразы.";
+        renderPhrases(d.phrases);
+        refresh();
+      } else if (msg) msg.textContent = "Ошибка: " + (d.error || "не сброшено");
+    } catch (e) { if (msg) msg.textContent = "Ошибка: " + e; }
+  });
+}
+
 document.getElementById("modes-save").addEventListener("click", async () => {
   const msg = document.getElementById("modes-msg");
   const allowed = Array.from(document.querySelectorAll("#multi-people-list input.mp-item:checked")).map(x => x.dataset.name);
@@ -1080,8 +1238,13 @@ document.getElementById("modes-save").addEventListener("click", async () => {
     politeness: {enabled: document.getElementById("mode-politeness").checked},
     reminder: {
       enabled: document.getElementById("mode-reminder").checked,
-      idle_minutes: parseInt(document.getElementById("mode-reminder-min").value, 10) || 10
+      idle_minutes: parseInt(document.getElementById("mode-reminder-min").value, 10) || 10,
+      randomize: document.getElementById("mode-reminder-random").checked,
+      quiet_start: document.getElementById("mode-reminder-qs").value || "23:00",
+      quiet_end: document.getElementById("mode-reminder-qe").value || "08:00"
     },
+    silent: {enabled: document.getElementById("mode-silent").checked},
+    night_mode: {enabled: document.getElementById("mode-night").checked},
     voice_lock: {enabled: document.getElementById("mode-voice-lock").checked},
     multi_people: {enabled: document.getElementById("mode-multi-people").checked, allowed: allowed}
   };
@@ -1092,7 +1255,9 @@ document.getElementById("modes-save").addEventListener("click", async () => {
       const mm = d.modes || {};
       const remOn = !!(mm.reminder && mm.reminder.enabled);
       msg.textContent = "Режимы сохранены: вежливость — " + (mm.politeness && mm.politeness.enabled ? "вкл" : "выкл") +
-        ", напоминание — " + (remOn ? ("вкл (" + mm.reminder.idle_minutes + " мин)") : "выкл") +
+        ", напоминание — " + (remOn ? ("вкл (" + mm.reminder.idle_minutes + " мин" + (mm.reminder.randomize ? ", случайно" : "") + ", тихие часы " + mm.reminder.quiet_start + "–" + mm.reminder.quiet_end + ")") : "выкл") +
+        ", тишина — " + (mm.silent && mm.silent.enabled ? "вкл" : "выкл") +
+        ", ночной — " + (mm.night_mode && mm.night_mode.enabled ? "вкл" : "выкл") +
         ", голосовой фильтр — " + (mm.voice_lock && mm.voice_lock.enabled ? "вкл" : "выкл") +
         ", несколько человек — " + (mm.multi_people && mm.multi_people.enabled ? ("вкл: " + ((mm.multi_people.allowed || []).join(", ") || "никто не выбран")) : "выкл") + ".";
       window.__modesSig = null;
@@ -1185,14 +1350,14 @@ function renderPeople(pl) {
     }));
   }
   document.getElementById("pl-thr").textContent = (typeof pl.threshold === "number") ? String(pl.threshold) : "—";
-  document.getElementById("pl-enroll").textContent = pl.enrolling ? "Ожидаю имя… (нажмите, чтобы начать заново)" : "Знакомство с Евой";
+  document.getElementById("pl-enroll").textContent = pl.enrolling ? ("Ожидаю имя… (осталось " + (pl.enroll_left || 0) + " с; нажмите, чтобы начать заново)") : "Знакомство с Евой";
 }
 
 document.getElementById("pl-enroll").addEventListener("click", async () => {
   const msg = document.getElementById("pl-msg");
   try {
     const d = await getJSON("/api/people/enroll", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
-    msg.textContent = d.said ? ("Ева спрашивает: «" + d.greeting + "»") : ("Команда готова, но плата не на связи: «" + d.greeting + "»");
+    msg.textContent = d.said ? ("Ева спрашивает: «" + d.greeting + "»") : ("Команда готова, но голос не озвучен (включите режим «Компьютер» или подключите плату): «" + d.greeting + "»");
   } catch (e) { msg.textContent = "Ошибка: " + e; }
   refresh();
 });

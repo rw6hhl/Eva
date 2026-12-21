@@ -30,7 +30,7 @@
     "num_predict": 56,
     "temperature": 0.6,
     "keep_alive": "30m",
-    "history_messages": 0
+    "history_messages": 4
   },
   "vision": {
     "enabled": true,
@@ -85,7 +85,16 @@
     },
     "reminder": {
       "enabled": true,
-      "idle_minutes": 5
+      "idle_minutes": 5,
+      "randomize": false,
+      "quiet_start": "23:00",
+      "quiet_end": "08:00"
+    },
+    "silent": {
+      "enabled": false
+    },
+    "night_mode": {
+      "enabled": false
     },
     "voice_lock": {
       "enabled": true
