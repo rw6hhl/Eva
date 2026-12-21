@@ -75,6 +75,14 @@ class EvaCore:
             people_store = os.path.join(ROOT, people_store)
         self.people_store = people_store
         self.people = People(people_store)
+        try:
+            vf_cfg = cfg.get("voice_filter") or {}
+            thr = vf_cfg.get("threshold")
+            if thr is not None:
+                self.people.threshold = max(0.005, min(0.10, float(thr)))
+                log.info("Порог распознавания голоса из config: %.4f", self.people.threshold)
+        except Exception:
+            log.exception("Не удалось прочитать voice_filter.threshold")
         self._enroll_until = 0.0
         self._enroll_for = ""
         self._current = ""
@@ -86,6 +94,7 @@ class EvaCore:
                     self._current = saved
         except Exception:
             self._current = ""
+        self._last_voice = {"name": "", "dist": None, "who": None, "time": ""}
         self._greet_re = re.compile(
             r"^(?:здравствуй(?:те)?|привет|добрый (?:день|вечер)|доброе утро)[,\s]+(?:(?:это|я|меня зовут)\s+)?([а-яa-z][а-яa-z\-]{1,20})$"
         )
@@ -107,6 +116,7 @@ class EvaCore:
         self.ui_voice_seq = 0
         self.ui_voice = None
         self._voice_pick_until = 0.0
+        self._enroll_voice_taken = 0
         self._last_reply = ""
         self._last_reply_ts = 0.0
         self._image_re = re.compile(
@@ -348,6 +358,7 @@ class EvaCore:
         if custom_phrases:
             cfg_modes["custom_phrases"] = custom_phrases
         self.cfg["modes"] = cfg_modes
+        self._prune_unknown_log()
         try:
             path = os.path.join(ROOT, "config.json")
             with open(path, "r", encoding="utf-8") as f:
@@ -1058,6 +1069,24 @@ class EvaCore:
     def _people_reload(self):
         self.people = People(self.people_store)
 
+    def voice_threshold_set(self, value):
+        """Порог распознавания голоса: меньше — строже (только свой голос), больше — мягче (легче узнать свой)."""
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            return None
+        v = max(0.005, min(0.10, v))
+        self.people.threshold = v
+        self._save_config_value("voice_filter", "threshold", v)
+        log.info("Порог распознавания голоса: %.4f", v)
+        return v
+
+    def voice_threshold_reset(self):
+        self.people.threshold = self.people._auto_threshold()
+        self._save_config_value("voice_filter", "threshold", None)
+        log.info("Порог распознавания голоса сброшен на автоматический: %.4f", self.people.threshold)
+        return self.people.threshold
+
     def people_snapshot(self):
         cur = self.people.find_by_name(self._current) if self._current else None
         left = int(max(0.0, self._enroll_until - time.monotonic()) + 0.999) if self.enrolling() else 0
@@ -1084,25 +1113,38 @@ class EvaCore:
         self._enroll_for = ""
 
     def enroll_voice_start(self, seconds=30):
-        """Голосовая команда «запиши мой голос»: запоминает голос текущего человека."""
+        """Голосовая команда «запиши мой голос»: запоминает голос текущего человека (2 образца подряд)."""
         if not self._current:
             return "Сначала скажите, как вас зовут: например, «Ева, здравствуй, я Владимир»."
         self._enroll_until = time.monotonic() + float(seconds)
         self._enroll_for = "current"
-        return "Хорошо, %s! Скажите, пожалуйста, любую фразу, например: «Это мой голос»." % self._current
+        self._enroll_voice_taken = 0
+        return "Хорошо, %s! Скажите любую фразу, например: «Это мой голос». Нужно два образца подряд." % self._current
 
     def enroll_current_voice(self, pcm, sample_rate=16000):
-        """Сохраняет голосовой отпечаток текущего человека (после команды «запиши мой голос»)."""
-        self._enroll_until = 0.0
-        self._enroll_for = ""
+        """Сохраняет образец голоса текущего человека (после команды «запиши мой голос»); просит 2 образца."""
         nm = self._current or ""
         p = self.people.find_by_name(nm) if nm else None
         if p is None:
+            self._enroll_until = 0.0
+            self._enroll_for = ""
             return False, "Не поняла, чей голос записывать. Скажите: «Ева, здравствуй, я ваше имя»."
         ok, err = self.people.add_voice(p["id"], pcm, sample_rate)
         if not ok:
-            return False, "Голос не удалось разобрать: %s. Попробуйте ещё раз." % (err or "слишком тихо")
-        return True, "Голос записан, %s! Теперь я узнаю ваш голос." % p["name"]
+            self._enroll_until = time.monotonic() + 30.0
+            self._enroll_for = "current"
+            return False, "Голос не удалось разобрать: %s. Повторите, пожалуйста, ещё раз." % (err or "слишком тихо")
+        self._enroll_voice_taken += 1
+        p2 = self.people.find_by_name(nm)
+        total = len((p2 or {}).get("fp_all") or [])
+        if self._enroll_voice_taken < 2:
+            self._enroll_until = time.monotonic() + 30.0
+            self._enroll_for = "current"
+            return True, "Образец %d записан. Повторите, пожалуйста, ещё любую фразу — для надёжности." % self._enroll_voice_taken
+        self._enroll_until = 0.0
+        self._enroll_for = ""
+        self._enroll_voice_taken = 0
+        return True, "Голос записан, %s! Образцов: %d. Теперь я узнаю ваш голос." % (p["name"], total)
 
     def extract_name(self, text):
         t = (text or "").strip().lower().replace("ё", "е")
@@ -1140,9 +1182,49 @@ class EvaCore:
         except Exception:
             log.exception("Не удалось сохранить текущего человека")
 
+    def voice_filter_state(self):
+        """Состояние голосового фильтра: активен ли и может ли реально проверять говорящего."""
+        snap = self.modes_snapshot()
+        vl = bool((snap.get("voice_lock") or {}).get("enabled"))
+        mp = bool((snap.get("multi_people") or {}).get("enabled"))
+        voiced = self._voiced_people()
+        cur = self._current or ""
+        cur_has = bool(cur and cur in voiced)
+        allowed = []
+        if mp:
+            allowed = [a for a in ((snap.get("multi_people") or {}).get("allowed") or []) if a in voiced]
+            capable = bool(allowed)
+            mode = "multi"
+        elif vl:
+            allowed = [cur] if cur_has else []
+            capable = cur_has
+            mode = "single"
+        else:
+            capable = False
+            mode = "off"
+        active = bool(vl or mp)
+        return {
+            "active": active,
+            "capable": capable,
+            "mode": mode,
+            "current": cur,
+            "current_has_voice": cur_has,
+            "allowed": allowed,
+            "need_wake": bool(active and not capable),
+            "threshold": self.people.threshold,
+            "last": dict(getattr(self, "_last_voice", {}) or {}),
+        }
+
+    def filter_requires_wake(self):
+        """Если фильтр включён, но голос текущего не записан — требуем слово пробуждения."""
+        return bool(self.voice_filter_state().get("need_wake"))
+
     def identify_speaker(self, pcm, sample_rate=16000):
         name, dist = self.people.identify(pcm, sample_rate)
+        self._last_voice = {"name": name or "", "dist": (round(float(dist), 4) if dist < 9 else None),
+                            "who": name, "time": time.strftime("%H:%M:%S")}
         if name:
+            log.info("Голос узнан: %s (расстояние %.3f, порог %.3f)", name, dist, self.people.threshold)
             snap = self.modes_snapshot()
             single_lock = bool((snap.get("voice_lock") or {}).get("enabled")) and not bool((snap.get("multi_people") or {}).get("enabled"))
             if not single_lock:
@@ -1182,6 +1264,39 @@ class EvaCore:
         if who and who in allowed:
             return True, ""
         return False, ("чужой голос" if who else "голос не распознан")
+
+    def note_wake_missing(self, text, source="ESP32", detail=""):
+        """Фраза без слова «Ева» при включённом голосовом фильтре в режиме «Компьютер» не выполняется."""
+        eid = self.monitor.begin(source, text, text)
+        self.monitor.finish(eid, reply="", actions=[], ignored=True)
+        stage = "Пропущен: нет слова «Ева»" + ((" (" + detail + ")") if detail else "")
+        self.monitor.update(eid, stage=stage)
+        log.debug("Фильтр: пропущено без слова пробуждения %r", text)
+
+    def _prune_unknown_log(self):
+        """Если голосовой фильтр работает, убираем из «непонятных» фразы, которые были пропущены фильтром (чужой голос / не распознан),
+        а также совсем пустые распознавания вида «а», «.», «нет»."""
+        try:
+            vf = self.voice_filter_state()
+            if not vf.get("capable"):
+                return
+            rejected = set()
+            for e in self.monitor.snapshot().get("entries") or []:
+                if e.get("ignored") and str(e.get("stage") or "").startswith("Пропущен: голос"):
+                    rejected.add(self.unknown._norm(e.get("text") or ""))
+            junk = {"а", "о", "у", "нет", "да", "ну", "э", "и", "ой", "так", "вот", "это", "что", "как", "ой-ой", "н", "ы"}
+            removed = 0
+            for it in self.unknown.list():
+                norm = it.get("norm") or ""
+                q = (it.get("question") or "").strip()
+                short_junk = len([w for w in norm.split() if len(w) > 1]) == 0 or norm in junk
+                if (norm and norm in rejected) or short_junk:
+                    if self.unknown.remove(it.get("id")):
+                        removed += 1
+            if removed:
+                log.info("Из непонятных вопросов убрано %d записей, пропущенных фильтром или пустых", removed)
+        except Exception:
+            log.debug("Ошибка чистки непонятных вопросов", exc_info=True)
 
     def note_voice_rejected(self, text, who, reason, source="ESP32"):
         label = reason or "чужой голос"

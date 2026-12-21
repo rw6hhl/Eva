@@ -6,12 +6,15 @@ import threading
 import time
 
 import numpy as np
+from scipy.fft import dct
 from scipy.signal import resample_poly
 
 log = logging.getLogger("eva.people")
 
 MAX_PEOPLE = 10
 FP_RATE = 8000
+FP_VER = 2
+FP_DIM = 48
 
 
 def _norm(text):
@@ -20,10 +23,38 @@ def _norm(text):
     return re.sub(r"\s+", " ", t).strip()
 
 
-def voice_fingerprint(pcm, sample_rate=16000):
-    """Компактный отпечаток голоса: 16 полос логарифмического спектра (300–3400 Гц), нормализованный.
+def _f0_from_frame(raw, rate=FP_RATE):
+    """Оценка основного тона (Гц) по автокорреляции кадра; None для глухих/шумных кадров."""
+    n = int(raw.size)
+    if n < 64:
+        return None
+    seg = raw - float(raw.mean())
+    if float(np.sqrt(np.mean(seg * seg))) < 0.02:
+        return None
+    m = 1
+    while m < 2 * n:
+        m <<= 1
+    spec = np.fft.rfft(seg, m)
+    ac = np.fft.irfft(spec * np.conj(spec), m)[:n]
+    if ac[0] <= 1e-9:
+        return None
+    ac = ac / ac[0]
+    lo = max(2, int(rate / 400.0))
+    hi = min(n - 2, int(rate / 70.0))
+    if hi <= lo:
+        return None
+    part = ac[lo:hi + 1]
+    idx = int(np.argmax(part))
+    if float(part[idx]) < 0.35:
+        return None
+    return float(rate) / float(lo + idx)
 
-    pcm — float32/float64 в диапазоне -1..1 или int16; возвращает список из 16 чисел или None.
+
+def voice_fingerprint(pcm, sample_rate=16000):
+    """Голосовой отпечаток v2 (46 чисел): 16 полос спектра (средние), 16 полос (разброс),
+    12 кепстральных коэффициентов MFCC и 2 параметра основного тона (F0). Нормализован к единичной длине.
+
+    pcm — float32/float64 в диапазоне -1..1 или int16; возвращает список из 46 чисел или None.
     """
     if pcm is None:
         return None
@@ -45,25 +76,48 @@ def voice_fingerprint(pcm, sample_rate=16000):
     window = np.hanning(n_fft).astype(np.float32)
     freqs = np.fft.rfftfreq(n_fft, 1.0 / FP_RATE)
     edges = np.geomspace(300.0, 3400.0, 17)
-    bands = [(freqs >= edges[i]) & (freqs < edges[i + 1]) for i in range(16)]
-    acc = np.zeros(16, dtype=np.float64)
-    frames = 0
+    masks = [(freqs >= edges[i]) & (freqs < edges[i + 1]) for i in range(16)]
+    band_rows = []
+    f0s = []
+    zcrs = []
     for start in range(0, arr.size - n_fft + 1, hop):
-        seg = arr[start:start + n_fft] * window
-        if float(np.sqrt(np.mean(seg * seg))) < 0.02:
+        raw = arr[start:start + n_fft]
+        if float(np.sqrt(np.mean(raw * raw))) < 0.02:
             continue
-        spec = np.abs(np.fft.rfft(seg)) ** 2
-        for i, mask in enumerate(bands):
-            if mask.any():
-                acc[i] += float(spec[mask].sum())
-        frames += 1
-    if frames < 3:
+        spec = np.abs(np.fft.rfft(raw * window)) ** 2
+        row = np.array([float(spec[m].sum()) if m.any() else 0.0 for m in masks], dtype=np.float64)
+        band_rows.append(np.log1p(row))
+        zcrs.append(float(np.mean((raw[:-1] * raw[1:]) < 0.0)))
+        f0 = _f0_from_frame(raw, FP_RATE)
+        if f0:
+            f0s.append(f0)
+    if len(band_rows) < 3:
         return None
-    acc = np.log1p(acc / frames)
-    norm = float(np.linalg.norm(acc))
+    B = np.asarray(band_rows, dtype=np.float64)
+    bm = B.mean(axis=0)
+    bs = B.std(axis=0)
+    mf = dct(B, type=2, norm="ortho", axis=1)[:, 1:13]
+    mm = mf.mean(axis=0)
+
+    def _unit(v):
+        n = float(np.linalg.norm(v))
+        return v / n if n > 1e-9 else v * 0.0
+
+    blocks = [_unit(bm), _unit(bs) * 0.9, _unit(mm) * 0.9]
+    if len(f0s) >= 3:
+        lf = np.log2(np.asarray(f0s, dtype=np.float64) / 120.0)
+        f0_mean = float(np.clip(np.median(lf), -1.2, 1.5)) / 1.5
+        f0_std = float(min(1.0, np.std(lf) / 0.6))
+    else:
+        f0_mean, f0_std = 0.0, 0.0
+    blocks.append(np.array([f0_mean, f0_std], dtype=np.float64) * 0.9)
+    zcrs = np.asarray(zcrs, dtype=np.float64)
+    blocks.append(np.array([float(zcrs.mean()) * 2.0, float(min(1.0, zcrs.std() * 4.0))], dtype=np.float64) * 0.8)
+    vec = np.concatenate(blocks)
+    norm = float(np.linalg.norm(vec))
     if norm < 1e-9:
         return None
-    return [round(float(x), 5) for x in (acc / norm)]
+    return [round(float(x), 5) for x in (vec / norm)]
 
 
 def fp_distance(a, b):
@@ -88,16 +142,34 @@ class People:
         self.threshold = float(threshold) if threshold is not None else self._auto_threshold()
 
     def _auto_threshold(self):
-        fps = [p.get("fp") for p in self.items if p.get("fp")]
-        if len(fps) < 2:
-            return 0.02
-        worst = 0.0
+        fps = []
+        within = []
+        for p in self.items:
+            all_fp = [f for f in (p.get("fp_all") or []) if isinstance(f, list) and len(f) == FP_DIM]
+            fp = p.get("fp")
+            fp = fp if isinstance(fp, list) and len(fp) == FP_DIM else None
+            if fp:
+                fps.append(fp)
+            for i in range(len(all_fp)):
+                for j in range(i + 1, len(all_fp)):
+                    d = fp_distance(all_fp[i], all_fp[j])
+                    if d < 9:
+                        within.append(d)
+        between = []
         for i in range(len(fps)):
             for j in range(i + 1, len(fps)):
                 d = fp_distance(fps[i], fps[j])
                 if d < 9:
-                    worst = max(worst, d)
-        return max(0.02, min(0.06, worst * 1.5 + 0.01))
+                    between.append(d)
+        if within:
+            w = max(within)
+            t = max(0.025, min(0.075, w * 1.4 + 0.012))
+            if between:
+                t = min(t, max(0.015, min(between) * 0.6))
+            return round(t, 4)
+        if between:
+            return round(max(0.02, min(0.05, min(between) * 0.5)), 4)
+        return 0.03
 
     def _load(self):
         if not os.path.exists(self.path):
@@ -123,8 +195,10 @@ class People:
             out = []
             for p in self.items:
                 q = dict(p)
-                q["has_voice"] = bool(q.pop("fp", None))
-                q["samples"] = len(p.get("fp_all") or [])
+                fp = q.pop("fp", None)
+                valid_all = [f for f in (p.get("fp_all") or []) if isinstance(f, list) and len(f) == FP_DIM]
+                q["has_voice"] = bool(fp) and isinstance(fp, list) and len(fp) == FP_DIM and bool(valid_all)
+                q["samples"] = len(valid_all)
                 q.pop("fp_all", None)
                 out.append(q)
             return out
@@ -203,13 +277,14 @@ class People:
             p = self.find(pid)
             if p is None:
                 return False, "человек не найден"
-            all_fp = list(p.get("fp_all") or [])
-            if p.get("fp") and not all_fp:
+            all_fp = [f for f in (p.get("fp_all") or []) if isinstance(f, list) and len(f) == FP_DIM]
+            if p.get("fp") and isinstance(p["fp"], list) and len(p["fp"]) == FP_DIM and p["fp"] not in all_fp:
                 all_fp.append(p["fp"])
             all_fp.append(fp)
             all_fp = all_fp[-max_samples:]
             p["fp_all"] = all_fp
             p["fp"] = self._centroid(all_fp)
+            p["fp_ver"] = FP_VER
             self._save()
             self.threshold = self._auto_threshold()
         return True, None
@@ -242,9 +317,13 @@ class People:
         with self._lock:
             best, best_d = None, 9.9
             for p in self.items:
-                if not p.get("fp"):
+                templates = [f for f in (p.get("fp_all") or []) if isinstance(f, list) and len(f) == FP_DIM]
+                fp0 = p.get("fp")
+                if isinstance(fp0, list) and len(fp0) == FP_DIM and fp0 not in templates:
+                    templates.append(fp0)
+                if not templates:
                     continue
-                d = fp_distance(fp, p["fp"])
+                d = min(fp_distance(fp, t) for t in templates)
                 if d < best_d:
                     best, best_d = p, d
             if best is not None and best_d <= self.threshold:

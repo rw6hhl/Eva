@@ -81,6 +81,7 @@ class WebApp:
             "answer_media": self.core.image_info(),
             "voice_mode": self.core.voice_mode,
             "modes": self.core.modes_snapshot(),
+            "voice_filter": self.core.voice_filter_state(),
             "phrases": self.core.phrases.phrase_snapshot(),
             "cough_train": self.core.cough_train.snapshot(),
             "voice_mode_available": bool(getattr(self.core, "pc_voice", None) is not None),
@@ -275,6 +276,20 @@ class _Handler(BaseHTTPRequestHandler):
                 if ok:
                     app.core.unknown.remove(it["id"])
                 self._send_json(200, {"ok": ok, "result": msg, "error": None if ok else msg})
+            elif path == "/api/voice_filter/threshold":
+                if body.get("reset"):
+                    v = app.core.voice_threshold_reset()
+                else:
+                    v = app.core.voice_threshold_set(body.get("threshold"))
+                self._send_json(200, {"ok": v is not None, "threshold": app.core.people.threshold,
+                                      "voice_filter": app.core.voice_filter_state()})
+            elif path == "/api/people/enroll_voice":
+                if not app.core.current_person_name():
+                    self._send_json(200, {"ok": False, "reply": "Сначала выберите текущего человека в разделе «Люди»."})
+                else:
+                    reply = app.core.enroll_voice_start(30)
+                    said, said_pc, said_dev = app.say(reply)
+                    self._send_json(200, {"ok": True, "reply": reply, "said": said, "said_pc": said_pc})
             elif path == "/api/people/enroll":
                 if body.get("stop"):
                     app.core.enroll_cancel()

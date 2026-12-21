@@ -194,12 +194,13 @@ class EvaSession:
             await self._set_state("idle")
             return
 
-        if self.core.voice_picking():
-            await self._run_command(text, raw_text=text, wake_required=False)
+        if self.core.enrolling():
+            # во время знакомства и записи голоса произносимого имени (без слова «Ева»)
+            await self._handle_enroll(text, audio)
             return
 
-        if self.core.enrolling():
-            await self._handle_enroll(text, audio)
+        if self.core.voice_picking():
+            await self._run_command(text, raw_text=text, wake_required=False)
             return
 
         cur_before = self.core.current_person_name()
@@ -228,27 +229,38 @@ class EvaSession:
             await self._handle_memo(text)
             return
 
-        memo = self.core.parse_memorize(text)
-        if memo and not self.wake_required:
-            await self._start_memo(memo)
-            return
-
-        if not self.wake_required:
-            await self._run_command(text, raw_text=text, wake_required=False)
-            return
-
+        filter_active = bool(self.core.voice_filter_state().get("active"))
         has_wake, rest = self.core.split_wake(text)
         awaiting = time.monotonic() < self._awake_until
-        self._awake_until = 0.0
         if not has_wake and not awaiting:
+            if self.core.filter_requires_wake():
+                # фильтр включён, но голос текущего не записан: без слова «Ева» не отвечаем (ТВ, разговоры)
+                log.debug("[%s] без слова пробуждения (голос не записан): %r", self.name, text)
+                await asyncio.to_thread(self.core.note_wake_missing, text, self.source_label, "голос текущего не записан")
+                await self._set_state("idle")
+                return
+            if not self.wake_required and not (self.mode == "pc" and filter_active):
+                memo = self.core.parse_memorize(text)
+                if memo:
+                    # фразу-команду «запомни»/«запиши» при разговоре без слова пробуждения не записываем в словарь
+                    await self._set_state("idle")
+                    return
+                await self._run_command(text, raw_text=text, wake_required=False)
+                return
+            if self.mode == "pc" and filter_active:
+                # голосовой фильтр включён: без обращения «Ева» команды не выполняем (защита от телевизора)
+                log.info("[%s] пропущено без слова «Ева»: %r", self.name, text)
+                await asyncio.to_thread(self.core.note_wake_missing, text, self.source_label, "фильтр голоса включён")
             await self._set_state("idle")
             return
+
+        self._awake_until = 0.0
         if not has_wake:
             rest = text
         rest = rest.strip(" ,.!?\u2014-\t\n")
 
         if not rest:
-            # назвали просто «Ева» — отвечаем короткой фразой отклика
+            # назвали просто «Ева» — отвечаем короткой фразой отклика и слушаем продолжение
             self._awake_until = time.monotonic() + self.core.followup_seconds
             await self._run_command(text, raw_text=text, wake_required=False)
             return

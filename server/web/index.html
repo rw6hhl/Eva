@@ -247,7 +247,8 @@
       <h2>Люди (до 10)</h2>
       <div class="row">
         <button class="primary" id="pl-enroll">Знакомство с Евой</button>
-        <span class="hint">Ева спросит: «Давайте знакомиться! Меня зовут Ева. А как зовут вас?» — ответьте голосом, назвав имя.</span>
+        <button id="pl-enroll-voice">Записать голос текущего</button>
+        <span class="hint">Ева спросит: «Давайте знакомиться! Меня зовут Ева. А как зовут вас?» — ответьте голосом, назвав имя. «Записать голос текущего» — сказать любую фразу дважды (или голосом «Ева, запиши мой голос»).</span>
       </div>
       <div class="row">
         <input type="text" id="pl-name" maxlength="30" placeholder="Имя (добавить вручную, без голоса)" style="max-width:300px">
@@ -415,7 +416,15 @@
       <div class="mode-card">
         <h3>Слушать только текущего человека <span class="mode-tag" id="mode-voice-lock-tag">выключен</span></h3>
         <label class="mode-switch"><input type="checkbox" id="mode-voice-lock"> Режим включён</label>
-        <div class="hint">Ева выполняет команды только от голоса текущего человека (выбран в разделе «Люди»). Другие голоса, радио, телевизор и телефон игнорируются. Работает, когда у текущего человека записан голос: скажите «Ева, запиши мой голос» и произнесите любую фразу (или пройдите «Знакомство с Евой» в разделе «Люди»).</div>
+        <div class="hint">Ева выполняет команды только от голоса текущего человека (выбран в разделе «Люди»). Другие голоса, радио, телевизор и телефон игнорируются. Работает, когда у текущего человека записан голос: скажите «Ева, запиши мой голос» и произнесите любую фразу дважды (или нажмите «Записать голос текущего» в разделе «Люди», или пройдите «Знакомство с Евой»).</div>
+        <div class="hint" id="vl-status" style="margin-top:6px"></div>
+        <div class="row" style="margin-top:6px; flex-wrap:wrap; gap:8px; align-items:center">
+          <span class="hint">Порог (меньше — строже):</span>
+          <input type="number" id="vl-thr" min="0.005" max="0.10" step="0.002" style="width:100px">
+          <button id="vl-thr-save">Применить порог</button>
+          <button id="vl-thr-auto">Авто</button>
+          <span class="hint" id="vl-thr-msg"></span>
+        </div>
       </div>
 
       <div class="mode-card">
@@ -892,7 +901,7 @@ async function refresh() {
     renderVoice(s.voice_settings);
     renderPeople(s.people);
     renderVoiceMode(s);
-    renderModes(s.modes, s.people);
+    renderModes(s.modes, s.people, s.voice_filter);
     renderPhrases(s.phrases);
     renderCoughTrain(s.cough_train);
   } catch (e) {
@@ -1120,13 +1129,29 @@ function renderVoiceMode(s) {
   }
 }
 
-function renderModes(m, people) {
+function renderModes(m, people, vf) {
   if (!m) return;
   if (people && people.people) window.__modesPeople = people.people;
   const ppl = window.__modesPeople || [];
-  const sig = JSON.stringify(m) + "|" + JSON.stringify(ppl.map(p => [p.name, !!p.has_voice]));
+  const sig = JSON.stringify(m) + "|" + JSON.stringify(ppl.map(p => [p.name, !!p.has_voice])) + "|" + JSON.stringify(vf || null);
   if (window.__modesSig === sig) return;
   window.__modesSig = sig;
+  const vsEl = document.getElementById("vl-status");
+  if (vsEl && vf) {
+    const lv = vf.last || {};
+    let s = "";
+    if (vf.active && !vf.capable) {
+      s = "⚠ Голосовой фильтр включён, но голос текущего (" + (vf.current || "никто") + ") не записан — сейчас без слова «Ева» Ева не отвечает. Запишите голос: «Ева, запиши мой голос» (любая фраза дважды) или в разделе «Люди» → «Записать голос текущего».";
+    } else if (vf.active && vf.capable) {
+      s = "Голосовой фильтр работает: слушаю голос " + (vf.allowed || []).join(", ") + " (порог " + vf.threshold + ").";
+    } else {
+      s = "Голосовой фильтр выключен — Ева отвечает на любую речь и шум.";
+    }
+    if (lv.time) s += " Последняя проверка в " + lv.time + ": " + (lv.name ? ("узнан голос " + lv.name) : "голос не распознан") + (lv.dist != null ? (", расстояние " + lv.dist) : "") + ".";
+    vsEl.textContent = s;
+    const thrEl = document.getElementById("vl-thr");
+    if (thrEl && document.activeElement !== thrEl) thrEl.value = vf.threshold;
+  }
   const pol = !!(m.politeness && m.politeness.enabled);
   const rem = !!(m.reminder && m.reminder.enabled);
   const vl = !!(m.voice_lock && m.voice_lock.enabled);
@@ -1261,7 +1286,7 @@ document.getElementById("modes-save").addEventListener("click", async () => {
         ", голосовой фильтр — " + (mm.voice_lock && mm.voice_lock.enabled ? "вкл" : "выкл") +
         ", несколько человек — " + (mm.multi_people && mm.multi_people.enabled ? ("вкл: " + ((mm.multi_people.allowed || []).join(", ") || "никто не выбран")) : "выкл") + ".";
       window.__modesSig = null;
-      renderModes(d.modes);
+      renderModes(d.modes, null, null);
       refresh();
     } else {
       msg.textContent = "Ошибка: " + (d.error || "не сохранено");
@@ -1352,6 +1377,36 @@ function renderPeople(pl) {
   document.getElementById("pl-thr").textContent = (typeof pl.threshold === "number") ? String(pl.threshold) : "—";
   document.getElementById("pl-enroll").textContent = pl.enrolling ? ("Ожидаю имя… (осталось " + (pl.enroll_left || 0) + " с; нажмите, чтобы начать заново)") : "Знакомство с Евой";
 }
+
+document.getElementById("vl-thr-save").addEventListener("click", async () => {
+  const msg = document.getElementById("vl-thr-msg");
+  const v = parseFloat(document.getElementById("vl-thr").value);
+  if (!(v > 0)) { msg.textContent = "Укажите число, например 0.012"; return; }
+  try {
+    const d = await getJSON("/api/voice_filter/threshold", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({threshold: v})});
+    msg.textContent = d.ok ? ("Порог применён: " + d.threshold) : "Ошибка: " + (d.error || "");
+    window.__modesSig = null;
+    refresh();
+  } catch (e) { msg.textContent = "Ошибка: " + e; }
+});
+document.getElementById("vl-thr-auto").addEventListener("click", async () => {
+  const msg = document.getElementById("vl-thr-msg");
+  try {
+    const d = await getJSON("/api/voice_filter/threshold", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({reset: true})});
+    msg.textContent = d.ok ? ("Порог автоматический: " + d.threshold) : "Ошибка: " + (d.error || "");
+    window.__modesSig = null;
+    refresh();
+  } catch (e) { msg.textContent = "Ошибка: " + e; }
+});
+
+document.getElementById("pl-enroll-voice").addEventListener("click", async () => {
+  const msg = document.getElementById("pl-msg");
+  try {
+    const d = await getJSON("/api/people/enroll_voice", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+    msg.textContent = d.ok ? (d.said ? ("Ева: «" + d.reply + "»") : ("Голос не озвучен: «" + d.reply + "»")) : (d.reply || "Ошибка");
+  } catch (e) { msg.textContent = "Ошибка: " + e; }
+  refresh();
+});
 
 document.getElementById("pl-enroll").addEventListener("click", async () => {
   const msg = document.getElementById("pl-msg");
