@@ -7,6 +7,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import AUTHOR, FW_VERSION, __version__
+from .actions_store import ACTION_TYPES
 from .config import ROOT
 
 log = logging.getLogger("eva.web")
@@ -74,6 +75,8 @@ class WebApp:
             "plugs": self.core.plugs.list() if self.core.plugs.enabled else [],
             "qa": self.core.qa.list() if self.core.qa_enabled else [],
             "unknown": self.core.unknown.list() if getattr(self.core, "unknown_enabled", True) else [],
+            "command_actions": self.core.command_actions.list(),
+            "command_action_types": ACTION_TYPES,
             "people": self.core.people_snapshot(),
             "ui": getattr(self.core, "ui_target", None),
             "ui_click": getattr(self.core, "ui_click", None),
@@ -192,6 +195,22 @@ class _Handler(BaseHTTPRequestHandler):
                     self.send_header("Cache-Control", "no-store")
                     self.end_headers()
                     self.wfile.write(jpeg)
+            elif path == "/api/uia/buttons":
+                from . import uia
+                res = uia.list_buttons(q.get("window") or "")
+                if q.get("active"):
+                    # кнопки именно активного окна (Win32): без подстановки первого попавшегося
+                    try:
+                        from . import pc_ctl
+                        fg = pc_ctl.foreground_window()
+                    except Exception:
+                        fg = None
+                    if not fg:
+                        res = {"ok": False, "error": "активное окно не найдено", "buttons": [], "window": ""}
+                    elif (res.get("window") or "").strip().lower() != (fg.get("title") or "").strip().lower():
+                        res = {"ok": True, "window": "", "buttons": []}
+                self._send_json(200, {"ok": bool(res.get("ok")), "window": res.get("window", ""),
+                                      "buttons": res.get("buttons") or [], "error": res.get("error") or None})
             elif path == "/api/update/check":
                 from .update import check_update
                 res = check_update()
@@ -276,6 +295,23 @@ class _Handler(BaseHTTPRequestHandler):
                 if ok:
                     app.core.unknown.remove(it["id"])
                 self._send_json(200, {"ok": ok, "result": msg, "error": None if ok else msg})
+            elif path == "/api/command_actions/add":
+                act = body.get("action") if isinstance(body.get("action"), dict) else {}
+                item, err = app.core.command_actions.add(
+                    body.get("command"),
+                    {"type": body.get("type") or act.get("type") or "",
+                     "target": body.get("target") if body.get("target") is not None else (act.get("target") or ""),
+                     "window": body.get("window") if body.get("window") is not None else (act.get("window") or "")},
+                    body.get("id") or None,
+                )
+                self._send_json(200 if err is None else 400, {"ok": err is None, "item": item, "error": err,
+                                                              "items": app.core.command_actions.list()})
+            elif path == "/api/command_actions/remove":
+                ok = app.core.command_actions.remove(body.get("id"))
+                self._send_json(200, {"ok": ok, "items": app.core.command_actions.list()})
+            elif path == "/api/command_actions/clear":
+                app.core.command_actions.clear()
+                self._send_json(200, {"ok": True, "items": []})
             elif path == "/api/voice_filter/threshold":
                 if body.get("reset"):
                     v = app.core.voice_threshold_reset()
@@ -287,7 +323,7 @@ class _Handler(BaseHTTPRequestHandler):
                 if not app.core.current_person_name():
                     self._send_json(200, {"ok": False, "reply": "Сначала выберите текущего человека в разделе «Люди»."})
                 else:
-                    reply = app.core.enroll_voice_start(30)
+                    reply = app.core.enroll_voice_start(90)
                     said, said_pc, said_dev = app.say(reply)
                     self._send_json(200, {"ok": True, "reply": reply, "said": said, "said_pc": said_pc})
             elif path == "/api/people/enroll":

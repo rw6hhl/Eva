@@ -527,6 +527,104 @@ def open_start_menu():
     return True
 
 
+_VK = {
+    "win": 0x5B, "windows": 0x5B, "cmd": 0x5B, "пуск": 0x5B,
+    "ctrl": 0x11, "control": 0x11, "контрол": 0x11, "контроль": 0x11,
+    "alt": 0x12, "меню": 0x12, "shift": 0x10, "шифт": 0x10,
+    "enter": 0x0D, "return": 0x0D, "энтер": 0x0D, "ввод": 0x0D,
+    "esc": 0x1B, "escape": 0x1B, "эскейп": 0x1B, "эск": 0x1B,
+    "tab": 0x09, "таб": 0x09, "пробел": 0x20, "space": 0x20,
+    "backspace": 0x08, "бэкспейс": 0x08, "delete": 0x2E, "del": 0x2E, "удал": 0x2E,
+    "insert": 0x2D, "ins": 0x2D, "home": 0x24, "end": 0x23, "домой": 0x24, "конец": 0x23,
+    "pgup": 0x21, "pageup": 0x21, "pgdn": 0x22, "pagedown": 0x22,
+    "up": 0x26, "вверх": 0x26, "down": 0x28, "вниз": 0x28,
+    "left": 0x25, "влево": 0x25, "right": 0x27, "вправо": 0x27,
+    "printscreen": 0x2C, "prtsc": 0x2C, "скриншот": 0x2C,
+    "capslock": 0x14, "numlock": 0x90, "scrolllock": 0x91,
+    "pause": 0x13, "пауза": 0x13, "apps": 0x5D, "контекст": 0x5D,
+    "f1": 0x70, "f2": 0x71, "f3": 0x72, "f4": 0x73, "f5": 0x74, "f6": 0x75,
+    "f7": 0x76, "f8": 0x77, "f9": 0x78, "f10": 0x79, "f11": 0x7A, "f12": 0x7B,
+}
+_KEY_NAMES_RU = {
+    "win": "Windows", "cmd": "Windows", "ctrl": "Ctrl", "alt": "Alt", "shift": "Shift",
+    "enter": "Enter", "esc": "Esc", "tab": "Tab", "space": "Пробел", "backspace": "Backspace",
+    "delete": "Delete", "ins": "Insert", "home": "Home", "end": "End", "pgup": "PageUp",
+    "pgdn": "PageDown", "up": "Вверх", "down": "Вниз", "left": "Влево", "right": "Вправо",
+    "prtsc": "PrintScreen", "apps": "Контекстное меню", "pause": "Pause",
+}
+
+
+def key_combo(spec):
+    """Нажимает сочетание клавиш по описанию: «win», «Win+R», «Ctrl+C», «Alt+F4», «Ctrl+Shift+N». Возвращает название для ответа."""
+    raw = str(spec or "").strip()
+    alias = _KEY_NAMES_RU.get(raw.lower(), raw)
+    parts = [p.strip().lower().replace("пробел", "space") for p in re.split(r"\s*\+\s*", raw) if p.strip()]
+    if not parts:
+        raise ValueError("не указана клавиша")
+    vks = []
+    names = []
+    for p in parts:
+        pru = p.replace("ё", "е")
+        if pru in _VK:
+            vks.append(_VK[pru])
+            names.append(_KEY_NAMES_RU.get(pru, p.capitalize()))
+        elif pru in _KEY_NAMES_RU.values():
+            k = [kk for kk, vv in _KEY_NAMES_RU.items() if vv.lower() == pru][0]
+            vks.append(_VK[k])
+            names.append(_KEY_NAMES_RU[k])
+        elif len(p) == 1 and (p.isalpha() or p.isdigit()):
+            ch = p.upper()
+            vks.append(ord(ch))
+            names.append(ch)
+        else:
+            raise ValueError("неизвестная клавиша: %s" % p)
+    user32 = ctypes.windll.user32
+    for vk in vks:
+        user32.keybd_event(vk, 0, 0, 0)
+        time.sleep(0.03)
+    for vk in reversed(vks):
+        user32.keybd_event(vk, 0, 2, 0)
+        time.sleep(0.03)
+    return "+".join(names)
+
+
+def open_url(url):
+    """Открывает сайт в браузере по умолчанию (ShellExecute)."""
+    u = str(url or "").strip()
+    if not u:
+        raise ValueError("не указан адрес сайта")
+    if not re.match(r"^[a-zа-я]+://", u, re.I):
+        u = "https://" + u
+    os.startfile(u)
+    return u
+
+
+def open_program(path):
+    """Открывает программу, файл или папку: путь → os.startfile; «shell:…»/«ms-settings:…» → ShellExecute; иначе — из «Пуск» (Start-Process)."""
+    p = str(path or "").strip().strip('"')
+    if not p:
+        raise ValueError("не указана программа или файл")
+    low = p.lower()
+    if low.startswith(("ms-settings:", "shell:")):
+        _open_target(p)
+        return p
+    if os.path.exists(p):
+        os.startfile(p)
+        return p
+    exe = p.lower()
+    if not exe.endswith((".exe", ".bat", ".cmd")):
+        exe = p + ".exe"
+    for base in (os.environ.get("SystemRoot", r"C:\Windows"), os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")):
+        if base and os.path.exists(os.path.join(base, "System32", exe)):
+            subprocess.Popen(["cmd", "/c", "start", "", os.path.join(base, "System32", exe)])
+            return p
+    try:
+        subprocess.Popen(["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", "Start-Process '%s'" % p.replace("'", "''")])
+    except Exception:
+        os.startfile(p)
+    return p
+
+
 def _paste_text(text):
     try:
         import tkinter as tk
@@ -659,6 +757,30 @@ def foreground_window():
         return None
     info = _win_info(h)
     return info if info.get("title") else None
+
+
+def enum_visible_windows():
+    """Все видимые окна верхнего уровня с заголовком: [{"hwnd", "title", "pid", "class", "fg"}] (fg — активное окно)."""
+    u = _u32()
+    out = []
+    hwnds = []
+
+    def cb(hwnd, lparam):
+        try:
+            if u.IsWindowVisible(hwnd):
+                info = _win_info(hwnd)
+                if info.get("title"):
+                    hwnds.append(info)
+        except Exception:
+            pass
+        return True
+
+    u.EnumWindows(_WNDENUMPROC(cb), 0)
+    fg = u.GetForegroundWindow()
+    for info in hwnds:
+        info["fg"] = (info.get("hwnd") == fg)
+        out.append(info)
+    return out
 
 
 def close_foreground_window():

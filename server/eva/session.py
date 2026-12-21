@@ -37,6 +37,7 @@ class EvaSession:
         self._barge_busy = False
         self._barge_stop = False
         self._speak_started = 0.0
+        self._mute_until = 0.0
 
     _STOP_RE = re.compile(r"^(?:стоп|хватит|достаточно|замолчи|заткнись|перестань|прекрати|тишина|тихо|отмена|не\s+надо)(?:\s+(?:ева|пожалуйста))*$")
 
@@ -98,6 +99,10 @@ class EvaSession:
 
     async def feed_audio(self, pcm_bytes):
         if self._closed:
+            return
+        if time.monotonic() < self._mute_until:
+            # хвост своей озвучки из динамика ещё звучит в микрофон (в т. ч. во время записи голоса)
+            self.vad.reset()
             return
         if self.state == "speaking":
             if getattr(self.core, "cough_training", False):
@@ -305,7 +310,7 @@ class EvaSession:
 
     async def _handle_enroll(self, text, audio):
         if getattr(self.core, "_enroll_for", "") == "current":
-            ok, reply = await asyncio.to_thread(self.core.enroll_current_voice, audio, 16000)
+            ok, reply = await asyncio.to_thread(self.core.enroll_current_voice, audio, 16000, text)
             await self.send_json({"type": "text", "role": "assistant", "text": reply})
             await self._speak(reply)
             await self._set_state("idle")
@@ -388,6 +393,9 @@ class EvaSession:
             if self.mode != "pc":
                 await asyncio.sleep((len(part) / 2.0 / rate) * 0.95)
         await self.send_json({"type": "tts_end"})
+        if self.mode == "pc":
+            self._mute_until = time.monotonic() + 1.2
+            self.vad.reset()
 
     async def _speak(self, text, prefix="", pause_s=0.0):
         self._barge_stop = False
@@ -420,3 +428,7 @@ class EvaSession:
             if self.mode != "pc":
                 await asyncio.sleep((len(part) / 2.0 / rate) * 0.95)
         await self.send_json({"type": "tts_end"})
+        if self.mode == "pc":
+            # на ПК tts_end блокирует до конца проигрывания: после него глушим приём на хвост эха
+            self._mute_until = time.monotonic() + 1.2
+            self.vad.reset()

@@ -9,6 +9,7 @@ import time
 import numpy as np
 from scipy.signal import resample_poly
 
+from .actions_store import ACTION_TYPES, CommandActions
 from .asr import Asr
 from .commands import SimpleCommands
 from .config import ROOT
@@ -70,6 +71,12 @@ class EvaCore:
             unknown_path = os.path.join(ROOT, unknown_path)
         self.unknown_path = unknown_path
         self.unknown = UnknownQuestions(unknown_path)
+        ca_cfg = cfg.get("command_actions") or {}
+        ca_path = ca_cfg.get("store", "command_actions.json") if isinstance(ca_cfg, dict) else "command_actions.json"
+        if not os.path.isabs(ca_path):
+            ca_path = os.path.join(ROOT, ca_path)
+        self.command_actions_path = ca_path
+        self.command_actions = CommandActions(ca_path)
         people_store = cfg.get("people", {}).get("store", "people.json")
         if not os.path.isabs(people_store):
             people_store = os.path.join(ROOT, people_store)
@@ -856,7 +863,11 @@ class EvaCore:
                 return self._pc_reply("Не получилось открыть поиск в браузере: %s." % exc)
 
         # --- Меню «Пуск» ---
-        if re.fullmatch(r"(?:открой|открыть|покажи|показать|нажми|открывай|вызови)(?:\s+(?:кнопку|меню))?\s+(?:пуск|меню пуск|кнопка пуск)(?:\s+пожалуйста)?", t):
+        if re.fullmatch(
+            r"(?:открой|открыть|покажи|показать|нажми|нажать|открывай|вызови|зайди|зайти|заходи|перейди|перейти|иди)"
+            r"(?:\s+(?:в|во|на))?(?:\s+(?:кнопку|меню))?\s+(?:пуск|меню пуск|кнопка пуск)(?:\s+пожалуйста)?",
+            t,
+        ):
             try:
                 pc_ctl.open_start_menu()
                 return self._pc_reply("Открываю меню «Пуск».")
@@ -872,6 +883,43 @@ class EvaCore:
                     return self._pc_reply("Открываю: %s." % title)
                 except Exception as exc:
                     return self._pc_reply("Не получилось открыть «%s»: %s" % (target, exc))
+
+        # --- Нажать кнопку в активном или указанном окне (UI Automation) ---
+        m = re.fullmatch(r"(?:нажми|нажать|нажимай|нажму|жми|надави)\s+(?:(?:на|по)\s+)?(.+)", t)
+        if m:
+            rest = m.group(1).strip()
+            win = ""
+            mw = re.search(r"\s+в\s+(?:окне|окошке|программе)\s+(.+)$", rest)
+            if mw:
+                win = mw.group(1).strip()
+                rest = rest[:mw.start()].strip()
+            rest = re.sub(r"^(?:кнопку|кнопка|кнопочку|кнопке|кнопочка|пункт|вкладку|вкладка)\s+", "", rest).strip()
+            rest = rest.strip(" .,!?:;")
+            if rest and len(rest) >= 2 and rest not in ("пожалуйста",):
+                try:
+                    from . import uia
+                    ok, res = uia.click_button(rest, win)
+                except Exception as exc:
+                    log.exception("Ошибка UI Automation при нажатии кнопки %r", rest)
+                    ok, res = False, "ошибка UI Automation: %s" % exc
+                if ok:
+                    nm = (res.get("name") if isinstance(res, dict) else "") or rest
+                    w = (res.get("window") if isinstance(res, dict) else "") or win
+                    method = (res.get("method") if isinstance(res, dict) else "") or ""
+                    log.info("Кнопка нажата голосом: «%s» в окне «%s» (%s)", nm, w, method)
+                    return self._pc_reply("Нажимаю кнопку «%s»%s." % (nm, (" в окне «%s»" % w) if w else ""))
+                # встроенные кнопки панели Евы (очистить монитор, перегрузить сервер, режимы и т. п.)
+                if not win:
+                    uic = self._parse_ui_click(text)
+                    if uic:
+                        btn_id, bname = uic
+                        self.ui_click_seq += 1
+                        self.ui_click = {"id": btn_id, "name": bname, "seq": self.ui_click_seq,
+                                         "token": str(time.time()), "time": time.strftime("%H:%M:%S")}
+                        return self._pc_reply("Нажимаю кнопку «%s»." % bname)
+                log.info("UI Automation: кнопка «%s» не нажата: %s", rest, res)
+                return self._pc_reply("Не нашла кнопку «%s» (%s)." % (
+                    rest, res if isinstance(res, str) and res else "в открытых окнах не найдена"))
         return None
 
     def set_voice(self, gender, voice=None):
@@ -1087,6 +1135,28 @@ class EvaCore:
         log.info("Порог распознавания голоса сброшен на автоматический: %.4f", self.people.threshold)
         return self.people.threshold
 
+    ENROLL_PHRASE = "В чащах юга жил бы цитрус? Да, но фальшивый экземпляр!"
+    ENROLL_VOICE_TOTAL = 3
+    ENROLL_TONE_HINTS = (
+        "спокойно, обычным голосом",
+        "с вопросительной интонацией",
+        "с радостной, весёлой интонацией",
+    )
+    _ENROLL_PHRASE_WORDS = ("чащ", "юг", "жил", "цитрус", "фальшив", "экземпляр")
+
+    def _enroll_phrase_heard(self, said_text):
+        """Сколько значимых слов панграммы «В чащах юга жил бы цитрус? Да, но фальшивый экземпляр!» услышано."""
+        t = (said_text or "").lower().replace("ё", "е")
+        t = re.sub(r"[^а-яa-z\s]", " ", t)
+        t = re.sub(r"\s+", " ", t)
+        if not t.strip():
+            return 0
+        n = 0
+        for stem in self._ENROLL_PHRASE_WORDS:
+            if any(w.startswith(stem) or (len(stem) >= 4 and stem in w) for w in t.split()):
+                n += 1
+        return n
+
     def people_snapshot(self):
         cur = self.people.find_by_name(self._current) if self._current else None
         left = int(max(0.0, self._enroll_until - time.monotonic()) + 0.999) if self.enrolling() else 0
@@ -1097,6 +1167,9 @@ class EvaCore:
             "enrolling": self.enrolling(),
             "enroll_left": left,
             "enroll_for": self._enroll_for,
+            "enroll_voice_taken": int(self._enroll_voice_taken),
+            "enroll_voice_total": int(self.ENROLL_VOICE_TOTAL),
+            "enroll_phrase": self.ENROLL_PHRASE,
             "threshold": round(self.people.threshold, 4),
         }
 
@@ -1111,40 +1184,57 @@ class EvaCore:
     def enroll_cancel(self):
         self._enroll_until = 0.0
         self._enroll_for = ""
+        self._enroll_voice_taken = 0
 
-    def enroll_voice_start(self, seconds=30):
-        """Голосовая команда «запиши мой голос»: запоминает голос текущего человека (2 образца подряд)."""
+    def enroll_voice_start(self, seconds=90):
+        """Голосовая команда «запиши мой голос»: голос текущего человека записывается по панграмме 3 раза с разной интонацией."""
         if not self._current:
             return "Сначала скажите, как вас зовут: например, «Ева, здравствуй, я Владимир»."
         self._enroll_until = time.monotonic() + float(seconds)
         self._enroll_for = "current"
         self._enroll_voice_taken = 0
-        return "Хорошо, %s! Скажите любую фразу, например: «Это мой голос». Нужно два образца подряд." % self._current
+        return ("Хорошо, %s! Я запишу ваш голос по фразе. Произнесите её три раза с разной интонацией: "
+                "«%s» — начнём: образец 1 из %d, %s." % (self._current, self.ENROLL_PHRASE, self.ENROLL_VOICE_TOTAL, self.ENROLL_TONE_HINTS[0]))
 
-    def enroll_current_voice(self, pcm, sample_rate=16000):
-        """Сохраняет образец голоса текущего человека (после команды «запиши мой голос»); просит 2 образца."""
+    def enroll_current_voice(self, pcm, sample_rate=16000, said_text=""):
+        """Сохраняет образец голоса текущего человека: панграмма произносится 3 раза с разной интонацией."""
         nm = self._current or ""
         p = self.people.find_by_name(nm) if nm else None
         if p is None:
             self._enroll_until = 0.0
             self._enroll_for = ""
             return False, "Не поняла, чей голос записывать. Скажите: «Ева, здравствуй, я ваше имя»."
+        step = self._enroll_voice_taken + 1
         ok, err = self.people.add_voice(p["id"], pcm, sample_rate)
         if not ok:
-            self._enroll_until = time.monotonic() + 30.0
+            self._enroll_until = time.monotonic() + 90.0
             self._enroll_for = "current"
-            return False, "Голос не удалось разобрать: %s. Повторите, пожалуйста, ещё раз." % (err or "слишком тихо")
+            return False, "Голос не удалось разобрать: %s. Повторите, пожалуйста, ту же фразу ещё раз — образец %d из %d." % (
+                err or "слишком тихо", max(1, min(step, self.ENROLL_VOICE_TOTAL)), self.ENROLL_VOICE_TOTAL)
         self._enroll_voice_taken += 1
-        p2 = self.people.find_by_name(nm)
-        total = len((p2 or {}).get("fp_all") or [])
-        if self._enroll_voice_taken < 2:
-            self._enroll_until = time.monotonic() + 30.0
+        heard = ""
+        if (said_text or "").strip():
+            words = " ".join((said_text or "").split())
+            if len(words) > 200:
+                words = words[:200] + "…"
+            matched = self._enroll_phrase_heard(said_text)
+            if matched >= 3:
+                heard = "Фразу услышала: «%s». " % words.capitalize()
+            else:
+                heard = ("Услышала другую фразу: «%s». Для образца голоса это подходит, но лучше произнести "
+                         "фразу из подсказки. " % (words.capitalize() if words else ""))
+        if self._enroll_voice_taken < self.ENROLL_VOICE_TOTAL:
+            self._enroll_until = time.monotonic() + 90.0
             self._enroll_for = "current"
-            return True, "Образец %d записан. Повторите, пожалуйста, ещё любую фразу — для надёжности." % self._enroll_voice_taken
+            hint = self.ENROLL_TONE_HINTS[self._enroll_voice_taken] if self._enroll_voice_taken < len(self.ENROLL_TONE_HINTS) else "с другой интонацией"
+            return True, "%sОбразец %d из %d записан. Теперь произнесите ту же фразу %s: «%s»" % (
+                heard, self._enroll_voice_taken, self.ENROLL_VOICE_TOTAL, hint, self.ENROLL_PHRASE)
         self._enroll_until = 0.0
         self._enroll_for = ""
         self._enroll_voice_taken = 0
-        return True, "Голос записан, %s! Образцов: %d. Теперь я узнаю ваш голос." % (p["name"], total)
+        p2 = self.people.find_by_name(nm)
+        total = len((p2 or {}).get("fp_all") or [])
+        return True, "%sГолос записан, %s! Образцов: %d. Теперь я узнаю ваш голос." % (heard, p["name"], total)
 
     def extract_name(self, text):
         t = (text or "").strip().lower().replace("ё", "е")
@@ -1159,6 +1249,7 @@ class EvaCore:
         return None
 
     def enroll_person(self, name, pcm, sample_rate=16000):
+        """Знакомство: имя названо — голос по имени запоминается, затем голос записывается по панграмме 3 раза."""
         nm = re.sub(r"\s+", " ", (name or "").strip()).strip(" .,!?").capitalize()
         if not nm:
             return False, "Не расслышала имя. Повторите, пожалуйста."
@@ -1169,12 +1260,18 @@ class EvaCore:
                 self._enroll_until = 0.0
                 return False, "Не получилось записать: %s." % err
         ok, err = self.people.add_voice(p["id"], pcm, sample_rate)
-        self._enroll_until = 0.0
         self._current = nm
         self._save_current()
         if not ok:
-            return True, "Приятно познакомиться, %s! Имя записала, но голос не удалось разобрать." % nm
-        return True, "Приятно познакомиться, %s! Я запомнила и ваше имя, и ваш голос." % nm
+            self._enroll_until = 0.0
+            self._enroll_for = ""
+            return True, "Приятно познакомиться, %s! Имя записала, но голос не удалось разобрать. Скажите «Ева, запиши мой голос», чтобы записать голос по фразе." % nm
+        self._enroll_until = time.monotonic() + 90.0
+        self._enroll_for = "current"
+        self._enroll_voice_taken = 0
+        return True, ("Приятно познакомиться, %s! Имя и голос запомнила. Теперь запишем голос по фразе: "
+                      "произнесите её три раза с разной интонацией: «%s» — образец 1 из %d, %s." % (
+                          nm, self.ENROLL_PHRASE, self.ENROLL_VOICE_TOTAL, self.ENROLL_TONE_HINTS[0]))
 
     def _save_current(self):
         try:
@@ -1653,6 +1750,77 @@ class EvaCore:
         return any(re.search(r"^(?:ева\s+)?%s(?:\s+ева)?$" % w, t) for w in self._STOP_WORDS) or bool(
             re.search(r"^(?:стоп|хватит|перестань|замолчи|помолчи)\s+(?:ева|еа|ево|евочка)?$", t))
 
+    def find_command_action(self, text):
+        """«Действия по команде»: ищет записанную пользователем команду и выполняет её действие на компьютере."""
+        try:
+            item = self.command_actions.find(text)
+        except Exception:
+            log.exception("Ошибка поиска действия по команде")
+            return None
+        if item is None:
+            return None
+        return self.run_command_action(item)
+
+    def run_command_action(self, item):
+        """Выполняет действие из «Действия по команде» и возвращает ответ Евы."""
+        act = (item or {}).get("action") or {}
+        atype = str(act.get("type") or "")
+        target = str(act.get("target") or "")
+        window = str(act.get("window") or "")
+        cmd = item.get("command") or ""
+        try:
+            reply = self._run_action(atype, target, window)
+        except Exception as exc:
+            log.exception("Ошибка действия по команде %r", cmd)
+            reply = "Не получилось выполнить действие «%s»: %s." % (cmd, exc)
+        try:
+            self.command_actions.mark_used(item.get("id"))
+        except Exception:
+            log.debug("Не удалось отметить использование действия", exc_info=True)
+        log.info("Действие по команде %r (%s %r): %s", cmd, atype, target, reply)
+        return {"reply": reply, "actions": [], "ignored": False, "command_action": item.get("id")}
+
+    def _run_action(self, atype, target, window):
+        from . import pc_ctl
+        if atype == "open_start":
+            pc_ctl.open_start_menu()
+            return "Открываю меню «Пуск»."
+        if atype == "press_button":
+            from . import uia
+            ok, res = uia.click_button(target, window)
+            if not ok:
+                return "Не получилось нажать кнопку «%s»: %s." % (target, res)
+            name = (res.get("name") if isinstance(res, dict) else "") or target
+            w = (res.get("window") if isinstance(res, dict) else "") or window
+            return "Нажимаю кнопку «%s»%s." % (name, (" в окне «%s»" % w) if w else "")
+        if atype == "open_program":
+            pc_ctl.open_program(target)
+            return "Открываю: %s." % target
+        if atype == "open_url":
+            url = pc_ctl.open_url(target)
+            return "Открываю сайт: %s." % url
+        if atype == "open_settings":
+            key = target if target in pc_ctl.SETTINGS_PAGES else self._settings_topic(target)
+            title = pc_ctl.open_settings(key)
+            return "Открываю параметры: %s." % title
+        if atype == "press_key":
+            name = pc_ctl.key_combo(target)
+            return "Нажимаю клавиши: %s." % name
+        if atype == "type_text":
+            ok = pc_ctl._paste_text(target)
+            return ("Напечатала: «%s»." % target) if ok else "Не получилось напечатать текст: буфер обмена недоступен."
+        if atype == "wait":
+            try:
+                sec = float(str(target).replace(",", "."))
+            except ValueError:
+                sec = 0.0
+            sec = max(0.0, min(15.0, sec))
+            time.sleep(sec)
+            return "Подождала %s с." % (int(sec) if sec == int(sec) else sec)
+        if atype == "say":
+            return target or "Готово."
+        return "Неизвестное действие: %s." % atype
+
     def _repeat_command(self, tn):
         """«повтори», «скажи ещё раз» — повторить последний ответ."""
         if re.fullmatch(r"(?:повтори|повторить|повтори пожалуйста|скажи еще раз|скажи еще раз пожалуйста|еще раз|повтори еще раз)", tn):
@@ -1682,6 +1850,9 @@ class EvaCore:
         if re.fullmatch(r"(?:забудь|очисти|сбрось|сотри)\s+(?:контекст|историю|память диалога|разговор|диалог)", tn):
             self.llm.clear_history()
             return {"reply": "Хорошо, забыла контекст разговора.", "actions": [], "ignored": False}
+        ca = self.find_command_action(tn)
+        if ca is not None:
+            return ca
         pp = self._people_command(tn)
         if pp is not None:
             return pp
@@ -1774,8 +1945,10 @@ class EvaCore:
         ("вопросы и ответы", "p-qa", "", "Словарь вопросов и ответов"),
         ("редактирование ответов", "p-answers", "", "Редактирование ответов"),
         ("ответы", "p-answers", "", "Редактирование ответов"),
-        ("непонятные вопросы", "p-unknown", "", "Непонятные вопросы"),
-        ("непонятные", "p-unknown", "", "Непонятные вопросы"),
+        ("непонятные вопросы и команды", "p-unknown", "", "Непонятные вопросы и команды"),
+        ("непонятные вопросы", "p-unknown", "", "Непонятные вопросы и команды"),
+        ("непонятные", "p-unknown", "", "Непонятные вопросы и команды"),
+        ("действия по команде", "p-unknown", "", "Действия по команде"),
         ("умные розетки", "p-plugs", "", "Умные розетки"),
         ("розетки", "p-plugs", "", "Умные розетки"),
         ("проверка текстом", "p-text", "", "Проверка текстом"),
@@ -1830,6 +2003,8 @@ class EvaCore:
 
     UI_BUTTONS = (
         ("очистить монитор", "mon-clear", "Очистить монитор"),
+        ("показать кнопки активного окна", "ca-buttons", "Показать кнопки активного окна"),
+        ("кнопки активного окна", "ca-buttons", "Показать кнопки активного окна"),
         ("очистить список", "unk-clear", "Очистить список"),
         ("очистить непонятные вопросы", "unk-clear", "Очистить список"),
         ("очистить монитор вывода текстовых запросов", "tm-clear", "Очистить"),
@@ -1874,6 +2049,8 @@ class EvaCore:
         name = m.group(1).strip()
         if not name:
             return None
+        if re.search(r"\s+в\s+(?:окне|окошке|программе)\s+", t):
+            return None
         best = None
         for key, btn_id, title in sorted(self.UI_BUTTONS, key=lambda x: -len(x[0])):
             score = 0
@@ -1883,14 +2060,6 @@ class EvaCore:
                 score = 500 + len(key)
             elif len(name) >= 4 and key.startswith(name):
                 score = 300 + len(name)
-            else:
-                n = min(len(name), len(key))
-                if n >= 4 and name[:4] == key[:4]:
-                    common = 0
-                    while common < n and name[common] == key[common]:
-                        common += 1
-                    if common >= 4:
-                        score = 100 + common
             if score and (best is None or score > best[0]):
                 best = (score, btn_id, title)
         if not best:

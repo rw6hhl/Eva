@@ -117,7 +117,7 @@
   <button class="tab" data-panel="p-voice">Голос и пробуждение</button>
   <button class="tab" data-panel="p-qa">Словарь вопросов и ответов</button>
   <button class="tab" data-panel="p-answers">Редактирование ответов</button>
-  <button class="tab" data-panel="p-unknown">Непонятные вопросы</button>
+  <button class="tab" data-panel="p-unknown">Непонятные вопросы и команды</button>
   <button class="tab" data-panel="p-plugs">Умные розетки</button>
   <button class="tab" data-panel="p-text">Проверка текстом</button>
   <button class="tab" data-panel="p-modes">Режимы</button>
@@ -248,7 +248,7 @@
       <div class="row">
         <button class="primary" id="pl-enroll">Знакомство с Евой</button>
         <button id="pl-enroll-voice">Записать голос текущего</button>
-        <span class="hint">Ева спросит: «Давайте знакомиться! Меня зовут Ева. А как зовут вас?» — ответьте голосом, назвав имя. «Записать голос текущего» — сказать любую фразу дважды (или голосом «Ева, запиши мой голос»).</span>
+        <span class="hint">Ева спросит: «Давайте знакомиться! Меня зовут Ева. А как зовут вас?» — ответьте голосом, назвав имя. «Записать голос текущего» — произнести фразу «В чащах юга жил бы цитрус? Да, но фальшивый экземпляр!» три раза с разной интонацией (или голосом «Ева, запиши мой голос»).</span>
       </div>
       <div class="row">
         <input type="text" id="pl-name" maxlength="30" placeholder="Имя (добавить вручную, без голоса)" style="max-width:300px">
@@ -259,6 +259,7 @@
         <tbody id="pl-body"><tr><td colspan="4" class="hint">Людей пока нет.</td></tr></tbody>
       </table>
       <div class="reply" id="pl-msg"></div>
+      <div class="reply" id="pl-voice-progress" style="color:#9fc0ff"></div>
       <div class="hint">Переключение голосом: «Ева, здравствуй, я Владимир» или «Ева, здравствуй, я Ольга» — Ева ответит «Здравствуйте, Владимир!» и дальше будет добавлять имя текущего человека в ответы. Обученные люди узнаются по голосу. Порог распознавания: <span id="pl-thr">—</span>.</div>
     </section>
   </div>
@@ -282,7 +283,7 @@
         <button id="qa-reset">Новая запись</button>
         <span class="hint" id="qa-msg"></span>
       </div>
-      <div class="hint">«Сохранить» — добавить или изменить запись выше. «Применить» — сохранить текущую запись и сразу использовать словарь в ответах Евы. Удаление и кнопка «В словарь» во вкладке «Непонятные вопросы» также вступают в силу сразу.</div>
+      <div class="hint">«Сохранить» — добавить или изменить запись выше. «Применить» — сохранить текущую запись и сразу использовать словарь в ответах Евы. Удаление и кнопка «В словарь» во вкладке «Непонятные вопросы и команды» также вступают в силу сразу.</div>
     </section>
   </div>
 
@@ -303,17 +304,44 @@
 
   <div class="panel" id="p-unknown" style="margin-top:14px">
     <section>
-      <h2>Непонятные вопросы</h2>
+      <h2>Непонятные вопросы и команды</h2>
+      <input type="hidden" id="ca-id">
       <div class="row">
         <button id="unk-clear">Очистить список</button>
         <span class="hint" id="unk-count"></span>
       </div>
-      <div class="hint">Сюда попадают вопросы, на которые Ева ответила «не знаю» или не нашла ответа. Впишите правильный ответ и нажмите «В словарь» — вопрос уйдёт из этого списка и появится в словаре. Вопросы пронумерованы: удалить можно кнопкой «Удалить» или голосом — «Ева, удали вопрос номер один», «удали первый вопрос». Хранение: <code>unknown.json</code> (непонятные вопросы) и <code>qa.json</code> (словарь) в папке <code>server</code>.</div>
+      <div class="hint">Сюда попадают вопросы, на которые Ева ответила «не знаю» или не нашла ответа. Впишите правильный ответ и нажмите «В словарь» — вопрос уйдёт из этого списка и появится в словаре. Вопросы пронумерованы: удалить можно кнопкой «Удалить» или голосом — «Ева, удали вопрос номер один», «удали первый вопрос». Здесь же записываются «Действия по команде»: произнесённая команда выполняет действие на компьютере. Хранение: <code>unknown.json</code> (непонятные вопросы), <code>qa.json</code> (словарь) и <code>command_actions.json</code> (действия по команде) в папке <code>server</code>.</div>
       <table class="simple" style="margin-top:8px">
-        <thead><tr><th>№</th><th>Вопрос</th><th>Раз</th><th>Последний раз</th><th>Правильный ответ</th><th></th></tr></thead>
+        <thead><tr><th>№</th><th>Вопрос или команда</th><th>Раз</th><th>Последний раз</th><th>Правильный ответ / действие</th><th></th></tr></thead>
         <tbody id="unk-body"><tr><td colspan="6" class="hint">Непонятных вопросов пока нет.</td></tr></tbody>
       </table>
       <div class="reply" id="unk-msg"></div>
+    </section>
+    <section id="ca-box" style="margin-top:14px">
+      <h2>Действия по команде</h2>
+      <div class="hint">Запишите команду — при её произнесении Ева выполнит действие на компьютере. Например: команда «зайди в меню пуск» → действие «Открыть меню «Пуск»»; команда «нажми кнопку Ок» → действие «Нажать кнопку по имени» (кнопка «Ок» в активном или указанном окне — все кнопки открытых окон можно нажать голосом). Команды в таблице выполняются раньше встроенных команд: если записанная команда совпала, действие вызывается сразу, без нейросети. Параметры: для «Нажать кнопку по имени» — имя кнопки/пункта меню и, при необходимости, окно; для «Открыть программу» — путь или имя (блокнот, calc, mspaint); для «Открыть сайт» — адрес; для «Открыть параметры» — раздел (звук, экран, bluetooth, wifi, сеть…) или ms-settings:…; для «Нажать клавишу» — сочетание (win, win+r, ctrl+c, alt+f4); для «Напечатать текст» — текст (вставляется в активное поле); для «Подождать» — секунды. Хранение: <code>command_actions.json</code> в папке <code>server</code>.</div>
+      <div class="row" style="margin-top:8px">
+        <input type="text" id="ca-command" placeholder="Команда (например: зайди в меню пуск)">
+      </div>
+      <div class="row">
+        <select id="ca-type" style="max-width:300px"></select>
+      </div>
+      <div class="row">
+        <input type="text" id="ca-target" placeholder="Кнопка / команда / адрес / программа / сочетание / текст">
+        <input type="text" id="ca-window" placeholder="Окно (необязательно, например: Параметры)" style="max-width:260px">
+      </div>
+      <div class="row">
+        <button class="primary" id="ca-save">Записать действие</button>
+        <button id="ca-buttons" title="Показать названия кнопок активного окна — подсказка для поля «Кнопка»">Показать кнопки активного окна</button>
+        <button id="ca-clear">Очистить список действий</button>
+        <span class="hint" id="ca-hint"></span>
+      </div>
+      <div class="reply" id="ca-btns" style="max-height:110px; overflow:auto"></div>
+      <table class="simple" style="margin-top:8px">
+        <thead><tr><th>№</th><th>Команда</th><th>Действие</th><th>Раз</th><th>Последний раз</th><th></th></tr></thead>
+        <tbody id="ca-body"><tr><td colspan="6" class="hint">Действия по команде пока не записаны.</td></tr></tbody>
+      </table>
+      <div class="reply" id="ca-msg"></div>
     </section>
   </div>
 
@@ -416,7 +444,7 @@
       <div class="mode-card">
         <h3>Слушать только текущего человека <span class="mode-tag" id="mode-voice-lock-tag">выключен</span></h3>
         <label class="mode-switch"><input type="checkbox" id="mode-voice-lock"> Режим включён</label>
-        <div class="hint">Ева выполняет команды только от голоса текущего человека (выбран в разделе «Люди»). Другие голоса, радио, телевизор и телефон игнорируются. Работает, когда у текущего человека записан голос: скажите «Ева, запиши мой голос» и произнесите любую фразу дважды (или нажмите «Записать голос текущего» в разделе «Люди», или пройдите «Знакомство с Евой»).</div>
+        <div class="hint">Ева выполняет команды только от голоса текущего человека (выбран в разделе «Люди»). Другие голоса, радио, телевизор и телефон игнорируются. Работает, когда у текущего человека записан голос: скажите «Ева, запиши мой голос» и три раза с разной интонацией произнесите «В чащах юга жил бы цитрус? Да, но фальшивый экземпляр!» (или нажмите «Записать голос текущего» в разделе «Люди», или пройдите «Знакомство с Евой»).</div>
         <div class="hint" id="vl-status" style="margin-top:6px"></div>
         <div class="row" style="margin-top:6px; flex-wrap:wrap; gap:8px; align-items:center">
           <span class="hint">Порог (меньше — строже):</span>
@@ -812,6 +840,130 @@ document.getElementById("unk-clear").addEventListener("click", async () => {
   refresh();
 });
 
+function caTypeLabel(t) {
+  const types = window.__caTypes || {};
+  return types[t] || t || "";
+}
+
+function caActionText(a) {
+  a = a || {};
+  const t = a.type || "";
+  const tg = a.target || "";
+  const w = a.window || "";
+  const label = caTypeLabel(t);
+  if (!tg) return label || "—";
+  return (label || t) + ": «" + tg + "»" + (w ? (" (окно «" + w + "»)") : "");
+}
+
+function renderCommandActions(list, types) {
+  if (types && Object.keys(types).length) window.__caTypes = types;
+  const body = document.getElementById("ca-body");
+  if (!body) return;
+  list = list || [];
+  window.__caItems = list;
+  const sig = JSON.stringify(list);
+  if (window.__caSig === sig) return;
+  window.__caSig = sig;
+  const hint = document.getElementById("ca-hint");
+  if (hint) hint.textContent = "Записано действий: " + list.length;
+  if (!list.length) {
+    body.innerHTML = '<tr><td colspan="6" class="hint">Действия по команде пока не записаны.</td></tr>';
+    return;
+  }
+  body.innerHTML = list.map((it, i) => "<tr><td><b>" + (i + 1) + "</b></td><td>" + esc(it.command) + "</td><td>" + esc(caActionText(it.action)) + "</td>" +
+    "<td>" + esc(it.count || 0) + "</td><td class='hint'>" + esc(it.last_time || "") + "</td>" +
+    "<td style='white-space:nowrap'><button data-ca-edit='" + esc(it.id) + "'>В поля</button> <button data-ca-del='" + esc(it.id) + "'>Удалить</button></td></tr>").join("");
+  body.querySelectorAll("[data-ca-edit]").forEach(b => b.addEventListener("click", () => {
+    const it = (window.__caItems || []).find(x => x.id === b.dataset.caEdit);
+    if (!it) return;
+    document.getElementById("ca-id").value = it.id;
+    document.getElementById("ca-command").value = it.command || "";
+    document.getElementById("ca-type").value = (it.action && it.action.type) || "";
+    document.getElementById("ca-target").value = (it.action && it.action.target) || "";
+    document.getElementById("ca-window").value = (it.action && it.action.window) || "";
+    document.getElementById("ca-msg").textContent = "Редактирование: «" + (it.command || "") + "»";
+    window.__caEditing = it.id;
+    const btn = document.getElementById("ca-save");
+    if (btn && btn.scrollIntoView) btn.scrollIntoView({behavior: "smooth", block: "center"});
+  }));
+  body.querySelectorAll("[data-ca-del]").forEach(b => b.addEventListener("click", async () => {
+    const d = await getJSON("/api/command_actions/remove", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: b.dataset.caDel})});
+    window.__caSig = "";
+    document.getElementById("ca-msg").textContent = d.ok ? "Действие удалено." : "Не получилось удалить действие.";
+    refresh();
+  }));
+}
+
+function fillCaTypes(types) {
+  const sel = document.getElementById("ca-type");
+  if (!sel || !types) return;
+  const keys = Object.keys(types);
+  const cur = Array.from(sel.options).map(o => o.value).join("|");
+  if (cur === keys.join("|")) return;
+  const prev = sel.value;
+  sel.innerHTML = keys.map(k => "<option value='" + escAttr(k) + "'>" + esc(types[k]) + "</option>").join("");
+  if (prev && keys.indexOf(prev) >= 0) sel.value = prev;
+}
+
+document.getElementById("ca-save").addEventListener("click", async () => {
+  const msg = document.getElementById("ca-msg");
+  const command = document.getElementById("ca-command").value.trim();
+  const type = document.getElementById("ca-type").value;
+  const target = document.getElementById("ca-target").value.trim();
+  const win = document.getElementById("ca-window").value.trim();
+  if (!command) { msg.textContent = "Впишите команду, например: зайди в меню пуск."; return; }
+  try {
+    const d = await getJSON("/api/command_actions/add", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({id: window.__caEditing || "", command: command, type: type, target: target, window: win})});
+    if (d.ok) {
+      msg.textContent = "Записано: «" + command + "» → " + caActionText(d.item && d.item.action) + ".";
+      window.__caEditing = null;
+      document.getElementById("ca-id").value = "";
+      document.getElementById("ca-command").value = "";
+      document.getElementById("ca-target").value = "";
+      document.getElementById("ca-window").value = "";
+      window.__caSig = "";
+      refresh();
+    } else {
+      msg.textContent = "Ошибка: " + (d.error || "не записано");
+    }
+  } catch (e) { msg.textContent = "Ошибка: " + e; }
+});
+
+document.getElementById("ca-buttons").addEventListener("click", async () => {
+  const box = document.getElementById("ca-btns");
+  const msg = document.getElementById("ca-msg");
+  box.textContent = "Смотрю кнопки активного окна…";
+  try {
+    const d = await getJSON("/api/uia/buttons?active=1");
+    if (!d.ok) { box.textContent = ""; msg.textContent = "Не получилось получить кнопки: " + (d.error || "нет активного окна"); return; }
+    const btns = (d.buttons || []).filter((v, i, a) => v && a.indexOf(v) === i);
+    const wfield = document.getElementById("ca-window");
+    if (d.window && wfield && !wfield.value.trim()) wfield.value = d.window;
+    box.innerHTML = "<b>Активное окно: «" + esc(d.window || "—") + "».</b> Кнопки (" + btns.length + "): " +
+      btns.slice(0, 80).map(n => "<button type='button' data-ca-btn='" + escAttr(n) + "' style='margin:2px'>" + esc(n) + "</button>").join(" ");
+    if (!btns.length) {
+      msg.textContent = "В активном окне «" + (d.window || "—") + "» кнопки не видны. Если это Word, часть страниц «Параметров» или другое окно без поддержки UI Automation — впишите название кнопки вручную.";
+    } else {
+      msg.textContent = "Нажмите на название кнопки, чтобы подставить его в поля «Кнопка» и «Окно».";
+    }
+    box.querySelectorAll("[data-ca-btn]").forEach(b => b.addEventListener("click", () => {
+      document.getElementById("ca-target").value = b.dataset.caBtn;
+      document.getElementById("ca-type").value = "press_button";
+      if (d.window && document.getElementById("ca-window")) document.getElementById("ca-window").value = d.window;
+      msg.textContent = "Подставлено: команда → кнопка «" + b.dataset.caBtn + "»" + (d.window ? (" в окне «" + d.window + "»") : "") + ".";
+    }));
+  } catch (e) { box.textContent = ""; msg.textContent = "Ошибка: " + e; }
+});
+
+document.getElementById("ca-clear").addEventListener("click", async () => {
+  if (!confirm("Очистить список «Действия по команде»?")) return;
+  await getJSON("/api/command_actions/clear", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+  window.__caSig = "";
+  document.getElementById("ca-msg").textContent = "Список действий очищен.";
+  refresh();
+});
+
 function renderQa(items) {
   const body = document.getElementById("qa-body");
   if (window.__qaEdited) return;
@@ -898,6 +1050,8 @@ async function refresh() {
     window.__reqs = s.requests || [];
     renderAnswerEditor(s.requests);
     renderUnknown(s.unknown);
+    fillCaTypes(s.command_action_types);
+    renderCommandActions(s.command_actions, s.command_action_types);
     renderVoice(s.voice_settings);
     renderPeople(s.people);
     renderVoiceMode(s);
@@ -1141,7 +1295,7 @@ function renderModes(m, people, vf) {
     const lv = vf.last || {};
     let s = "";
     if (vf.active && !vf.capable) {
-      s = "⚠ Голосовой фильтр включён, но голос текущего (" + (vf.current || "никто") + ") не записан — сейчас без слова «Ева» Ева не отвечает. Запишите голос: «Ева, запиши мой голос» (любая фраза дважды) или в разделе «Люди» → «Записать голос текущего».";
+      s = "⚠ Голосовой фильтр включён, но голос текущего (" + (vf.current || "никто") + ") не записан — сейчас без слова «Ева» Ева не отвечает. Запишите голос: скажите «Ева, запиши мой голос» и три раза с разной интонацией произнесите «В чащах юга жил бы цитрус? Да, но фальшивый экземпляр!» (или в разделе «Люди» → «Записать голос текущего»).";
     } else if (vf.active && vf.capable) {
       s = "Голосовой фильтр работает: слушаю голос " + (vf.allowed || []).join(", ") + " (порог " + vf.threshold + ").";
     } else {
@@ -1375,7 +1529,22 @@ function renderPeople(pl) {
     }));
   }
   document.getElementById("pl-thr").textContent = (typeof pl.threshold === "number") ? String(pl.threshold) : "—";
-  document.getElementById("pl-enroll").textContent = pl.enrolling ? ("Ожидаю имя… (осталось " + (pl.enroll_left || 0) + " с; нажмите, чтобы начать заново)") : "Знакомство с Евой";
+  const enrollBtn = document.getElementById("pl-enroll");
+  const enrollVoiceBtn = document.getElementById("pl-enroll-voice");
+  if (pl.enrolling && pl.enroll_for === "current") {
+    const total = pl.enroll_voice_total || 3;
+    const taken = pl.enroll_voice_taken || 0;
+    const next = Math.min(taken + 1, total);
+    enrollBtn.textContent = "Знакомство с Евой";
+    if (enrollVoiceBtn) enrollVoiceBtn.textContent = "Запись голоса: образец " + next + " из " + total + "…";
+    const vm = document.getElementById("pl-voice-progress");
+    if (vm) vm.textContent = "Запись голоса («" + (pl.current || "текущий") + "»): образец " + next + " из " + total + (taken ? (" (записано " + taken + ")") : "") + ". Произнесите с разной интонацией: «" + (pl.enroll_phrase || "В чащах юга жил бы цитрус? Да, но фальшивый экземпляр!") + "» — осталось " + (pl.enroll_left || 0) + " с.";
+  } else {
+    enrollBtn.textContent = pl.enrolling ? ("Ожидаю имя… (осталось " + (pl.enroll_left || 0) + " с; нажмите, чтобы начать заново)") : "Знакомство с Евой";
+    if (enrollVoiceBtn) enrollVoiceBtn.textContent = "Записать голос текущего";
+    const vm = document.getElementById("pl-voice-progress");
+    if (vm) vm.textContent = "";
+  }
 }
 
 document.getElementById("vl-thr-save").addEventListener("click", async () => {
