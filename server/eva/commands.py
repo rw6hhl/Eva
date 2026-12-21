@@ -42,8 +42,13 @@ def say_time(now):
 
 def say_date(now):
     return "Сегодня %s %s %s года, %s." % (
-        gen_neut(now.day), MONTHS[now.month - 1], gen_masc(now.year), WEEKDAYS[now.weekday()]
+        gen_neut(now.day), MONTHS[now.month - 1], gen_masc(now.year), WEEKDAYS[now.weekday()],
     )
+
+
+def say_date_short(now):
+    """«16 декабря» → «шестнадцатого декабря» (порядковое в родительном падеже, без года)."""
+    return "%s %s." % (gen_neut(now.day), MONTHS[now.month - 1])
 
 
 class SimpleCommands:
