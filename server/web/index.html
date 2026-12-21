@@ -96,6 +96,13 @@
   .tm-links a { color: #9fc0ff; }
   .tm-empty { color: #8fa3c0; }
   h3 { font-size: 14px; margin: 14px 0 6px; color: #cfe0f5; }
+  .mode-card { background: #0f141d; border: 1px solid #24304a; border-radius: 8px; padding: 12px; margin-top: 10px; }
+  .mode-card h3 { margin: 0 0 8px; }
+  .mode-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; user-select: none; }
+  .mode-switch input[type=checkbox] { width: 18px; height: 18px; accent-color: #3f6ee6; cursor: pointer; }
+  .mode-card input[type=number] { padding: 8px 10px; border-radius: 8px; border: 1px solid #2c3b5a; background: #0f141d; color: #e6e9ef; font-size: 14px; }
+  .mode-tag { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: #0f1218; background: #8fa3c0; margin-left: 8px; vertical-align: middle; }
+  .mode-tag.on { background: #58d68d; }
 </style>
 </head>
 <body>
@@ -113,6 +120,7 @@
   <button class="tab" data-panel="p-unknown">Непонятные вопросы</button>
   <button class="tab" data-panel="p-plugs">Умные розетки</button>
   <button class="tab" data-panel="p-text">Проверка текстом</button>
+  <button class="tab" data-panel="p-modes">Режимы</button>
   <button class="tab" data-panel="p-desc">Описание программы</button>
 </nav>
 <main>
@@ -135,7 +143,7 @@
           <div class="lcd-media" id="lcd-media"><img id="lcd-img" alt=""><video id="lcd-vid" playsinline muted autoplay loop></video></div>
           <div class="lcd-reply" id="lcd-reply"></div>
         </div>
-        <div class="unit-cap">Ответы (как на LCD) · 50×50 мм</div>
+        <div class="unit-cap">Видео монитор · 50×50 мм</div>
       </div>
       <div class="unit-wrap tm-unit">
         <div class="tm" id="tm">
@@ -297,10 +305,10 @@
         <button id="unk-clear">Очистить список</button>
         <span class="hint" id="unk-count"></span>
       </div>
-      <div class="hint">Сюда попадают вопросы, на которые Ева ответила «не знаю» или не нашла ответа. Впишите правильный ответ и нажмите «В словарь» — вопрос уйдёт из этого списка и появится в словаре. Хранение: <code>unknown.json</code> (непонятные вопросы) и <code>qa.json</code> (словарь) в папке <code>server</code>.</div>
+      <div class="hint">Сюда попадают вопросы, на которые Ева ответила «не знаю» или не нашла ответа. Впишите правильный ответ и нажмите «В словарь» — вопрос уйдёт из этого списка и появится в словаре. Вопросы пронумерованы: удалить можно кнопкой «Удалить» или голосом — «Ева, удали вопрос номер один», «удали первый вопрос». Хранение: <code>unknown.json</code> (непонятные вопросы) и <code>qa.json</code> (словарь) в папке <code>server</code>.</div>
       <table class="simple" style="margin-top:8px">
-        <thead><tr><th>Вопрос</th><th>Раз</th><th>Последний раз</th><th>Правильный ответ</th><th></th></tr></thead>
-        <tbody id="unk-body"><tr><td colspan="5" class="hint">Непонятных вопросов пока нет.</td></tr></tbody>
+        <thead><tr><th>№</th><th>Вопрос</th><th>Раз</th><th>Последний раз</th><th>Правильный ответ</th><th></th></tr></thead>
+        <tbody id="unk-body"><tr><td colspan="6" class="hint">Непонятных вопросов пока нет.</td></tr></tbody>
       </table>
       <div class="reply" id="unk-msg"></div>
     </section>
@@ -348,11 +356,67 @@
     </section>
   </div>
 
+  <div class="panel" id="p-modes" style="margin-top:14px">
+    <section>
+      <h2>Режимы</h2>
+      <div class="hint">Дополнительные голосовые режимы Евы. Включайте и выключайте нужные — настройки сохраняются и применяются сразу. Со временем раздел будет пополняться новыми режимами.</div>
+
+      <div class="mode-card">
+        <h3>Режим вежливости <span class="mode-tag" id="mode-politeness-tag">выключен</span></h3>
+        <label class="mode-switch"><input type="checkbox" id="mode-politeness"> Режим включён</label>
+        <div class="hint">Ева вежливо реагирует на звуки и слова: кашляете — «Не болейте, пожалуйста!», чихаете — «Будьте здоровы!», а на «спасибо», «извините», «приятного аппетита», «доброе утро», «спокойной ночи», «до свидания», «как дела» и другие вежливые фразы отвечает по-доброму. Кашель и чихание ловятся по звуку микрофона (без слова «Ева»), а также по словам «апчхи», «кх» из распознавания речи.</div>
+      </div>
+
+      <div class="mode-card">
+        <h3>Режим напоминания <span class="mode-tag" id="mode-reminder-tag">выключен</span></h3>
+        <label class="mode-switch"><input type="checkbox" id="mode-reminder"> Режим включён</label>
+        <div class="row">
+          <span>Напоминать, если нет запросов:</span>
+          <input type="number" id="mode-reminder-min" min="1" max="720" step="1" value="10" style="width:90px">
+          <span>минут</span>
+        </div>
+        <div class="hint">Если долго не было запросов, Ева сама напоминает о себе: «Ева на связи», «Ох-ох-ох, вы опять про меня забыли» и другие фразы. Озвучивается в активный канал: микрофон/динамик компьютера (режим «Компьютер») или плата ESP32.</div>
+      </div>
+
+      <div class="mode-card">
+        <h3>Обучение кашля <span class="mode-tag" id="ct-tag">образцов: 0</span></h3>
+        <div class="hint">Если Ева не узнаёт ваш кашель или чихание — запишите образцы с микрофона компьютера. Нажмите кнопку, покашляйте (или чихните) один раз рядом с микрофоном и подождите несколько секунд. Достаточно 2–3 образцов. Обучение работает вместе с «Режимом вежливости» — включите его выше.</div>
+        <div class="row">
+          <button class="primary" id="ct-record-cough">Записать кашель (4 с)</button>
+          <button id="ct-record-sneeze">Записать чихание (4 с)</button>
+          <button id="ct-clear">Очистить обучение</button>
+        </div>
+        <div class="reply" id="ct-msg">Обученных образцов пока нет.</div>
+        <div class="hint" id="ct-list"></div>
+        <div class="hint">Образцы хранятся в <code>server\cough_train.json</code>. Во время записи приём звука голосовым режимом приостанавливается, чтобы Ева не отвечала на образец.</div>
+      </div>
+
+      <div class="mode-card">
+        <h3>Слушать только текущего человека <span class="mode-tag" id="mode-voice-lock-tag">выключен</span></h3>
+        <label class="mode-switch"><input type="checkbox" id="mode-voice-lock"> Режим включён</label>
+        <div class="hint">Ева выполняет команды только от голоса текущего человека (выбран в разделе «Люди»). Другие голоса, радио, телевизор и телефон игнорируются. Работает, когда у текущего человека записан голос: скажите «Ева, запиши мой голос» и произнесите любую фразу (или пройдите «Знакомство с Евой» в разделе «Люди»).</div>
+      </div>
+
+      <div class="mode-card">
+        <h3>Общение нескольких человек <span class="mode-tag" id="mode-multi-people-tag">выключен</span></h3>
+        <label class="mode-switch"><input type="checkbox" id="mode-multi-people"> Режим включён</label>
+        <div class="hint">Ева слушает выбранных людей в одной комнате и игнорирует остальных (радио, телевизор, посторонние голоса). Отметьте, кто может с ней разговаривать — голос должен быть записан в разделе «Люди».</div>
+        <div class="row" id="multi-people-list" style="flex-wrap:wrap; gap:10px"></div>
+      </div>
+
+      <div class="row" style="margin-top:12px">
+        <button class="primary" id="modes-save">Сохранить режимы</button>
+        <span class="hint" id="modes-msg"></span>
+      </div>
+      <div class="hint">Настройки хранятся в <code>server\config.json</code> в разделе <code>modes</code>.</div>
+    </section>
+  </div>
+
   <div class="panel" id="p-desc" style="margin-top:14px">
     <section>
       <h2>Описание программы</h2>
       <div class="hint" style="font-size:13px; line-height:1.5">
-        «Ева» — домашний голосовой помощник: плата <b>ESP32-S3</b> слушает, говорит, мигает светодиодом и поворачивает камеру; сервер на компьютере (Windows 10) распознаёт речь (<b>GigaAM v3</b>), отвечает через локальную модель <b>Ollama</b>, синтезирует голос (<b>Silero TTS v5</b>, голос kseniya; альтернатива — <b>Piper</b>), смотрит камерой (vision-модель <b>moondream</b>), управляет умными розетками и ведёт журнал запросов. Вся обработка — в домашней сети, без облака.
+        «Ева» — домашний голосовой помощник: плата <b>ESP32-S3</b> слушает, говорит, мигает светодиодом и поворачивает камеру; сервер на компьютере (Windows 10) распознаёт речь (<b>GigaAM v3</b>), отвечает через локальную модель <b>Ollama</b>, синтезирует голос (<b>Silero TTS v5</b>, голос kseniya; альтернатива — <b>Piper</b>), смотрит камерой (vision-модель <b>qwen2.5vl:3b</b>), управляет умными розетками и ведёт журнал запросов. Вся обработка — в домашней сети, без облака.
       </div>
 
       <h3>Схема подключения ESP32-S3, микрофона INMP441 и усилителя MAX98357A</h3>
@@ -650,7 +714,8 @@ function renderAnswerEditor(list) {
 function renderUnknown(list) {
   const body = document.getElementById("unk-body");
   if (!body) return;
-  if (document.activeElement && body.contains(document.activeElement)) return;
+  const ae = document.activeElement;
+  if (ae && body.contains(ae) && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA")) return;
   list = list || [];
   document.getElementById("unk-count").textContent = "Записей: " + list.length;
   const sig = list.map(u => u.id + "|" + (u.count || 1)).join("~");
@@ -658,10 +723,10 @@ function renderUnknown(list) {
   window.__unkSig = sig;
   if (!list.length) {
     window.__unkSig = "";
-    body.innerHTML = '<tr><td colspan="5" class="hint">Непонятных вопросов пока нет.</td></tr>';
+    body.innerHTML = '<tr><td colspan="6" class="hint">Непонятных вопросов пока нет.</td></tr>';
     return;
   }
-  body.innerHTML = list.map(u => "<tr><td>" + esc(u.question) + "</td><td>" + esc(u.count || 1) + "</td><td class='hint'>" + esc(u.last_time || "") + "</td>" +
+  body.innerHTML = list.map((u, i) => "<tr><td><b>" + (i + 1) + "</b></td><td>" + esc(u.question) + "</td><td>" + esc(u.count || 1) + "</td><td class='hint'>" + esc(u.last_time || "") + "</td>" +
     "<td><input type='text' data-unk-answer='" + esc(u.id) + "' placeholder='Правильный ответ...'></td>" +
     "<td style='white-space:nowrap'><button class='primary' data-unk-save='" + esc(u.id) + "'>В словарь</button> <button data-unk-del='" + esc(u.id) + "'>Удалить</button></td></tr>").join("");
   body.querySelectorAll("[data-unk-save]").forEach(b => b.addEventListener("click", async () => {
@@ -672,10 +737,17 @@ function renderUnknown(list) {
     if (!answer) { msg.textContent = "Впишите правильный ответ."; return; }
     const d = await getJSON("/api/unknown/to_qa", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: id, answer: answer})});
     msg.textContent = d.ok ? ("Ответ сохранён в словарь (" + (d.result || "") + ").") : ("Ошибка: " + (d.error || ""));
+    const ae = document.activeElement;
+    if (ae && ae.blur) ae.blur();
+    window.__unkSig = "";
     refresh();
   }));
   body.querySelectorAll("[data-unk-del]").forEach(b => b.addEventListener("click", async () => {
-    await getJSON("/api/unknown/remove", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: b.dataset.unkDel})});
+    const id = b.dataset.unkDel;
+    await getJSON("/api/unknown/remove", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: id})});
+    const ae = document.activeElement;
+    if (ae && ae.blur) ae.blur();
+    window.__unkSig = "";
     refresh();
   }));
 }
@@ -773,6 +845,8 @@ async function refresh() {
     renderVoice(s.voice_settings);
     renderPeople(s.people);
     renderVoiceMode(s);
+    renderModes(s.modes, s.people);
+    renderCoughTrain(s.cough_train);
   } catch (e) {
     console.warn("refresh:", e);
   }
@@ -952,6 +1026,141 @@ function renderVoiceMode(s) {
     hint.textContent = "Режим «ESP32»: запросы с микрофона платы, ответы — на усилитель платы.";
   }
 }
+
+function renderModes(m, people) {
+  if (!m) return;
+  if (people && people.people) window.__modesPeople = people.people;
+  const ppl = window.__modesPeople || [];
+  const sig = JSON.stringify(m) + "|" + JSON.stringify(ppl.map(p => [p.name, !!p.has_voice]));
+  if (window.__modesSig === sig) return;
+  window.__modesSig = sig;
+  const pol = !!(m.politeness && m.politeness.enabled);
+  const rem = !!(m.reminder && m.reminder.enabled);
+  const vl = !!(m.voice_lock && m.voice_lock.enabled);
+  const mp = !!(m.multi_people && m.multi_people.enabled);
+  const allowed = (m.multi_people && m.multi_people.allowed) || [];
+  const cp = document.getElementById("mode-politeness");
+  const cr = document.getElementById("mode-reminder");
+  const cv = document.getElementById("mode-voice-lock");
+  const cm = document.getElementById("mode-multi-people");
+  const mi = document.getElementById("mode-reminder-min");
+  if (cp) cp.checked = pol;
+  if (cr) cr.checked = rem;
+  if (cv) cv.checked = vl;
+  if (cm) cm.checked = mp;
+  if (mi) mi.value = (m.reminder && m.reminder.idle_minutes) ? m.reminder.idle_minutes : 10;
+  const tp = document.getElementById("mode-politeness-tag");
+  const tr = document.getElementById("mode-reminder-tag");
+  const tv = document.getElementById("mode-voice-lock-tag");
+  const tm = document.getElementById("mode-multi-people-tag");
+  if (tp) { tp.textContent = pol ? "включён" : "выключен"; tp.classList.toggle("on", pol); }
+  if (tr) { tr.textContent = rem ? "включён" : "выключен"; tr.classList.toggle("on", rem); }
+  if (tv) { tv.textContent = vl ? "включён" : "выключен"; tv.classList.toggle("on", vl); }
+  if (tm) { tm.textContent = mp ? "включён" : "выключен"; tm.classList.toggle("on", mp); }
+  const box = document.getElementById("multi-people-list");
+  if (box) {
+    if (!ppl.length) {
+      box.innerHTML = '<span class="hint">Людей пока нет — добавьте их в разделе «Люди».</span>';
+    } else {
+      box.innerHTML = ppl.map(function(p) {
+        const has = !!p.has_voice;
+        const chk = allowed.indexOf(p.name) >= 0 ? " checked" : "";
+        const dis = has ? "" : " disabled";
+        return '<label class="mode-switch" style="margin-right:10px" title="' + (has ? 'Голос записан' : 'Голос не записан — скажите «Ева, запиши мой голос»') + '">' +
+          '<input type="checkbox" class="mp-item" data-name="' + escAttr(p.name) + '"' + chk + dis + '> ' + esc(p.name) + (has ? '' : ' <span class="hint">(голос не записан)</span>') + '</label>';
+      }).join("");
+    }
+  }
+}
+
+document.getElementById("modes-save").addEventListener("click", async () => {
+  const msg = document.getElementById("modes-msg");
+  const allowed = Array.from(document.querySelectorAll("#multi-people-list input.mp-item:checked")).map(x => x.dataset.name);
+  const body = {
+    politeness: {enabled: document.getElementById("mode-politeness").checked},
+    reminder: {
+      enabled: document.getElementById("mode-reminder").checked,
+      idle_minutes: parseInt(document.getElementById("mode-reminder-min").value, 10) || 10
+    },
+    voice_lock: {enabled: document.getElementById("mode-voice-lock").checked},
+    multi_people: {enabled: document.getElementById("mode-multi-people").checked, allowed: allowed}
+  };
+  msg.textContent = "Сохраняю...";
+  try {
+    const d = await getJSON("/api/modes", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    if (d.ok) {
+      const mm = d.modes || {};
+      const remOn = !!(mm.reminder && mm.reminder.enabled);
+      msg.textContent = "Режимы сохранены: вежливость — " + (mm.politeness && mm.politeness.enabled ? "вкл" : "выкл") +
+        ", напоминание — " + (remOn ? ("вкл (" + mm.reminder.idle_minutes + " мин)") : "выкл") +
+        ", голосовой фильтр — " + (mm.voice_lock && mm.voice_lock.enabled ? "вкл" : "выкл") +
+        ", несколько человек — " + (mm.multi_people && mm.multi_people.enabled ? ("вкл: " + ((mm.multi_people.allowed || []).join(", ") || "никто не выбран")) : "выкл") + ".";
+      window.__modesSig = null;
+      renderModes(d.modes);
+      refresh();
+    } else {
+      msg.textContent = "Ошибка: " + (d.error || "не сохранено");
+    }
+  } catch (e) { msg.textContent = "Ошибка: " + e; }
+});
+
+function renderCoughTrain(ct) {
+  if (!ct) return;
+  window.__ct = ct;
+  const tag = document.getElementById("ct-tag");
+  if (tag) { tag.textContent = "образцов: " + (ct.count || 0); tag.classList.toggle("on", (ct.count || 0) > 0); }
+  const list = document.getElementById("ct-list");
+  if (list) {
+    const items = ct.items || [];
+    list.textContent = items.length ? ("Сохранённые образцы: " + items.map(it => (it.kind === "cough" ? "кашель" : "чихание") + " " + (it.time || "") + " (центр. частота " + Math.round(it.cen || 0) + " Гц)").join("; ")) : "";
+  }
+  const msg = document.getElementById("ct-msg");
+  if (!msg) return;
+  if (window.__ctBusy || Date.now() < (window.__ctMsgUntil || 0)) return;
+  const sig = JSON.stringify([ct.count, ct.cough, ct.sneeze]);
+  if (window.__ctSig === sig) return;
+  window.__ctSig = sig;
+  msg.textContent = ct.count
+    ? ("Записано образцов: " + ct.count + " (кашель: " + ct.cough + ", чихание: " + ct.sneeze + ").")
+    : "Обученных образцов пока нет.";
+}
+
+async function ctRecord(kind) {
+  const msg = document.getElementById("ct-msg");
+  const b1 = document.getElementById("ct-record-cough");
+  const b2 = document.getElementById("ct-record-sneeze");
+  if (window.__ctBusy) return;
+  window.__ctBusy = true;
+  if (b1) b1.disabled = true;
+  if (b2) b2.disabled = true;
+  msg.textContent = "Идёт запись (4 с) — " + (kind === "cough" ? "покашляйте" : "чихните") + " один раз рядом с микрофоном…";
+  try {
+    const d = await getJSON("/api/modes/train", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({kind: kind, seconds: 4})});
+    window.__ctMsgUntil = Date.now() + 8000;
+    msg.textContent = d.ok ? ("Готово! " + (d.message || "")) : ("Не получилось: " + (d.error || d.message || "ошибка"));
+    if (d.cough_train) { window.__ctSig = null; renderCoughTrain(d.cough_train); }
+  } catch (e) {
+    window.__ctMsgUntil = Date.now() + 8000;
+    msg.textContent = "Ошибка: " + e;
+  }
+  window.__ctBusy = false;
+  if (b1) b1.disabled = false;
+  if (b2) b2.disabled = false;
+}
+
+document.getElementById("ct-record-cough").addEventListener("click", () => ctRecord("cough"));
+document.getElementById("ct-record-sneeze").addEventListener("click", () => ctRecord("sneeze"));
+document.getElementById("ct-clear").addEventListener("click", async () => {
+  if (!confirm("Очистить все обученные образцы кашля и чихания?")) return;
+  const msg = document.getElementById("ct-msg");
+  try {
+    const d = await getJSON("/api/modes/train/clear", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+    window.__ctMsgUntil = Date.now() + 6000;
+    msg.textContent = "Обучение очищено.";
+    if (d.cough_train) { window.__ctSig = null; window.__ctBusy = false; renderCoughTrain(d.cough_train); }
+    refresh();
+  } catch (e) { msg.textContent = "Ошибка: " + e; }
+});
 
 function renderPeople(pl) {
   if (!pl) return;

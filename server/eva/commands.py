@@ -70,7 +70,7 @@ class SimpleCommands:
         if not t:
             return None
 
-        if re.fullmatch(r"(стоп|замолчи|тише|хватит|перестань|отмена)", t):
+        if re.fullmatch(r"(стоп|замолчи|хватит|перестань|отмена)", t):
             return "", [{"type": "stop_audio"}]
 
         now = datetime.now()

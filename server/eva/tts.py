@@ -35,7 +35,13 @@ def clean_for_speech(text):
     text = re.sub(r"\s*=\s*", " равно ", text)
     text = re.sub(r"\s*\+\s*", " плюс ", text)
     text = re.sub(r"\s*[×]\s*", " умножить на ", text)
-    text = re.sub(r"(?<=\s)[–—−-](?=\s)", " минус ", text)
+    # «-» как минус (перед числом или между числами: -5, 5-3, 5 - 3) читается «минус»;
+    # тире (—, –, − и дефис с пробелами) — это пауза, «минус» не читается
+    text = re.sub(r"(?<=\d)\s*-\s*(?=\d)", " минус ", text)
+    text = re.sub(r"(?<!\w)-(?=\d)", " минус ", text)
+    text = re.sub(r"\s*[–—−]\s*", ", ", text)
+    text = re.sub(r"\s+-\s+", ", ", text)
+    text = re.sub(r"\s*,\s*", ", ", text)
     text = re.sub(r"\s+", " ", text).strip()
     return text
 

@@ -63,6 +63,8 @@ class WebApp:
             "ui_click": getattr(self.core, "ui_click", None),
             "answer_media": self.core.image_info(),
             "voice_mode": self.core.voice_mode,
+            "modes": self.core.modes_snapshot(),
+            "cough_train": self.core.cough_train.snapshot(),
             "voice_mode_available": bool(getattr(self.core, "pc_voice", None) is not None),
             "pc_voice": (self.core.pc_voice.status() if getattr(self.core, "pc_voice", None) is not None else {"active": False, "error": ""}),
         }
@@ -280,6 +282,18 @@ class _Handler(BaseHTTPRequestHandler):
                         said = app.hub.broadcast_say("Включен режим запросов с ESP32.")
                 self._send_json(200, {"ok": ok, "voice_mode": app.core.voice_mode, "error": err, "announced": said,
                                       "pc_voice": (app.core.pc_voice.status() if getattr(app.core, "pc_voice", None) is not None else None)})
+            elif path == "/api/modes":
+                modes = app.core.set_modes(body)
+                self._send_json(200, {"ok": True, "modes": modes})
+            elif path == "/api/modes/train":
+                kind = str(body.get("kind") or "cough").strip().lower()
+                seconds = body.get("seconds") or 4.0
+                ok, msg = app.core.train_sound(kind, seconds)
+                self._send_json(200, {"ok": ok, "message": msg, "error": None if ok else msg,
+                                      "cough_train": app.core.cough_train.snapshot()})
+            elif path == "/api/modes/train/clear":
+                app.core.cough_train.clear()
+                self._send_json(200, {"ok": True, "cough_train": app.core.cough_train.snapshot()})
             elif path == "/api/restart":
                 from .system import schedule_restart
                 ok = schedule_restart(1.0)

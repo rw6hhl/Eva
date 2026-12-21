@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import logging
 import sys
+import time
 import webbrowser
 
 from eva.config import load_config
@@ -10,6 +11,41 @@ from eva.core import EvaCore
 from eva.hub import Hub
 from eva.http_api import start_web
 from eva.ws_server import serve_forever
+
+
+async def reminder_loop(core, hub):
+    """Режим напоминания: если долго не было запросов — Ева сама напоминает о себе."""
+    log = logging.getLogger("eva.reminder")
+    while True:
+        await asyncio.sleep(5)
+        try:
+            rem = core.modes_snapshot().get("reminder") or {}
+            if not rem.get("enabled"):
+                continue
+            idle_seconds = float(rem.get("idle_minutes") or 10) * 60.0
+            if time.time() - getattr(core, "last_activity", time.time()) < idle_seconds:
+                continue
+            pc = getattr(core, "pc_voice", None)
+            pc_ok = bool(pc is not None and getattr(pc, "active", False))
+            dev_ok = bool(hub is not None and hub.device_connected())
+            if not pc_ok and not dev_ok:
+                continue
+            reply = core.reminder_phrase()
+            if not reply:
+                continue
+            said = False
+            if pc_ok:
+                said = bool(pc.say(reply))
+            if not said and dev_ok:
+                said = bool(hub.broadcast_say(reply))
+            if said:
+                log.info("Режим напоминания: %s", reply)
+            else:
+                log.warning("Режим напоминания: не удалось озвучить фразу")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Ошибка режима напоминания")
 
 
 async def amain(args):
@@ -58,6 +94,8 @@ async def amain(args):
 
     hub = Hub()
     hub.bind_loop(asyncio.get_running_loop())
+    if args.mode != "text":
+        asyncio.create_task(reminder_loop(core, hub))
     if args.mode != "voice":
         from eva.voice_pc import PcVoice
         pc_voice = PcVoice(core, cfg)
@@ -72,6 +110,12 @@ async def amain(args):
             return None
 
         core._voice_mode_cb = _voice_mode_cb
+        if args.mode == "ws":
+            ok_pc, err_pc = core.set_voice_mode("pc")
+            if ok_pc:
+                log.info("Автозапуск: включён голосовой режим «Компьютер»")
+            else:
+                log.warning("Автозапуск режима «Компьютер» не удался: %s", err_pc)
     else:
         core.voice_mode = "pc"
     httpd = start_web(core, hub, cfg)

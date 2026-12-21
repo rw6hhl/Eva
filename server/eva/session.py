@@ -4,6 +4,7 @@ import time
 
 import numpy as np
 
+from .modes import SoundEventDetector
 from .vad import SpeechSegmenter
 
 log = logging.getLogger("eva.session")
@@ -21,6 +22,7 @@ class EvaSession:
         self.mode = mode
         self.device_info = None
         self.vad = SpeechSegmenter()
+        self.detector = SoundEventDetector(trainer=getattr(core, "cough_train", None))
         self.state = "idle"
         self._queue = asyncio.Queue()
         self._worker = None
@@ -29,6 +31,10 @@ class EvaSession:
         self._awake_until = 0.0
         self._memo_step = 0
         self._memo_q = ""
+
+    @property
+    def source_label(self):
+        return "Компьютер" if self.mode == "pc" else "ESP32"
 
     async def start(self):
         self._worker = asyncio.create_task(self._run())
@@ -46,6 +52,12 @@ class EvaSession:
     async def feed_audio(self, pcm_bytes):
         if self._closed or self.state not in ("idle", "listening"):
             return
+        if getattr(self.core, "cough_training", False):
+            self.vad.reset()
+            self.detector.reset()
+            if self.state != "idle":
+                await self._set_state("idle")
+            return
         if self.mode != getattr(self.core, "voice_mode", "esp32"):
             if self.state != "idle":
                 await self._set_state("idle")
@@ -55,6 +67,15 @@ class EvaSession:
         if not pcm_bytes:
             return
         audio = np.frombuffer(pcm_bytes, dtype="<i2").astype(np.float32) / 32768.0
+        if self.core.mode_enabled("politeness"):
+            for kind in self.detector.feed(audio):
+                log.info("[%s] звуковое событие: %s", self.name, kind)
+                if self.state == "listening":
+                    self.vad.reset()
+                    await self._set_state("idle")
+                await self._queue.put(("event", kind))
+        else:
+            self.detector.reset()
         events = await asyncio.to_thread(self.vad.feed, audio)
         for kind, payload in events:
             if kind == "start":
@@ -69,12 +90,26 @@ class EvaSession:
 
     async def _run(self):
         while True:
-            audio = await self._queue.get()
+            item = await self._queue.get()
             try:
-                await self._handle_audio(audio)
+                if isinstance(item, tuple) and item and item[0] == "event":
+                    await self._handle_sound_event(item[1])
+                else:
+                    await self._handle_audio(item)
             except Exception:
                 log.exception("Ошибка обработки фразы")
                 await self._set_state("idle")
+
+    async def _handle_sound_event(self, kind):
+        if self.state != "idle":
+            await self._set_state("idle")
+            reply = await asyncio.to_thread(self.core.sound_event_reply, kind, self.source_label)
+        if not reply:
+            return
+        await self._set_state("thinking")
+        await self.send_json({"type": "text", "role": "assistant", "text": reply})
+        await self._speak(reply)
+        await self._set_state("idle")
 
     async def _handle_audio(self, audio):
         await self._set_state("thinking")
@@ -89,9 +124,27 @@ class EvaSession:
             await self._handle_enroll(text, audio)
             return
 
+        cur_before = self.core.current_person_name()
         who = await asyncio.to_thread(self.core.identify_speaker, audio, 16000)
         if who:
             log.info("[%s] голос узнан: %s", self.name, who)
+        allowed, reason = self.core.speaker_allowed(who, cur_before)
+        if not allowed:
+            if cur_before != self.core.current_person_name():
+                self.core.restore_current(cur_before)
+            log.info("[%s] голос не допущен (%s): %r", self.name, reason, text)
+            await asyncio.to_thread(self.core.note_voice_rejected, text, who, reason, self.source_label)
+            await self._set_state("idle")
+            return
+
+        kind = await asyncio.to_thread(self.core.polite_sound_text_event, text)
+        if kind:
+            reply = await asyncio.to_thread(self.core.sound_event_reply, kind, self.source_label)
+            if reply:
+                await self.send_json({"type": "text", "role": "assistant", "text": reply})
+                await self._speak(reply)
+                await self._set_state("idle")
+                return
 
         if self._memo_step:
             await self._handle_memo(text)
@@ -116,23 +169,16 @@ class EvaSession:
             rest = text
         rest = rest.strip(" ,.!?\u2014-\t\n")
 
-        if has_wake and self.core.ack_wake:
-            await self.send_json({"type": "text", "role": "assistant", "text": self.core.ack_wake})
-            await self._speak(self.core.ack_wake)
-
         if not rest:
+            # назвали просто «Ева» — отвечаем короткой фразой отклика
             self._awake_until = time.monotonic() + self.core.followup_seconds
-            await self._set_state("idle")
+            await self._run_command(text, raw_text=text, wake_required=False)
             return
 
         memo = self.core.parse_memorize(rest)
         if memo:
             await self._start_memo(memo)
             return
-
-        if self.core.ack_command and not self.core.is_switch_phrase(rest):
-            await self.send_json({"type": "text", "role": "assistant", "text": self.core.ack_command})
-            await self._speak(self.core.ack_command)
 
         await self._run_command(rest, raw_text=text, wake_required=False)
 
@@ -168,6 +214,12 @@ class EvaSession:
         await self._set_state("idle")
 
     async def _handle_enroll(self, text, audio):
+        if getattr(self.core, "_enroll_for", "") == "current":
+            ok, reply = await asyncio.to_thread(self.core.enroll_current_voice, audio, 16000)
+            await self.send_json({"type": "text", "role": "assistant", "text": reply})
+            await self._speak(reply)
+            await self._set_state("idle")
+            return
         name = self.core.extract_name(text)
         if not name:
             self.core.enroll_start(30)
@@ -183,13 +235,13 @@ class EvaSession:
 
     async def _run_command(self, text, raw_text, wake_required):
         await self._set_state("thinking")
-        result = await asyncio.to_thread(self.core.process_text, text, wake_required, "ESP32", raw_text)
+        result = await asyncio.to_thread(self.core.process_text, text, wake_required, self.source_label, raw_text)
         await self._finish_turn(result)
 
     async def _process_text(self, text, wake_required):
         await self._set_state("thinking")
         await self.send_json({"type": "text", "role": "user", "text": text})
-        result = await asyncio.to_thread(self.core.process_text, text, wake_required, "ESP32")
+        result = await asyncio.to_thread(self.core.process_text, text, wake_required, self.source_label)
         await self._finish_turn(result)
 
     async def _finish_turn(self, result):
@@ -205,7 +257,8 @@ class EvaSession:
         if image:
             await self._send_image(image)
         if reply:
-            await self._speak(reply)
+            await self._speak(reply, prefix=result.get("voice_prefix") or "",
+                              pause_s=float(result.get("voice_pause_s") or 0.0))
         await self._set_state("idle")
 
     async def _send_image(self, image):
@@ -219,8 +272,19 @@ class EvaSession:
             await asyncio.sleep(0)
         await self.send_json({"type": "image_end"})
 
-    async def _speak(self, text):
-        pcm = await asyncio.to_thread(self.core.synthesize_for_device, text)
+    async def _speak(self, text, prefix="", pause_s=0.0):
+        if prefix and text.startswith(prefix):
+            rest = text[len(prefix):].lstrip(" ,")
+            p1 = await asyncio.to_thread(self.core.synthesize_for_device, prefix)
+            p2 = await asyncio.to_thread(self.core.synthesize_for_device, rest) if rest else None
+            if p1 is not None and len(p1) and p2 is not None and len(p2) and pause_s > 0:
+                silence = np.zeros(int(self.core.out_rate * float(pause_s)), dtype=np.int16)
+                pcm = np.concatenate([p1, silence, p2])
+            else:
+                parts = [p for p in (p1, p2) if p is not None and len(p)]
+                pcm = np.concatenate(parts) if parts else p1
+        else:
+            pcm = await asyncio.to_thread(self.core.synthesize_for_device, text)
         if pcm is None or len(pcm) == 0:
             return
         await self._set_state("speaking")

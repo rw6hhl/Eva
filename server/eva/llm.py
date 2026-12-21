@@ -75,7 +75,7 @@ class Llm:
         payload = {
             "model": self.vision_model or self.model,
             "messages": [
-                {"role": "system", "content": "You are a vision assistant. Describe the image in English, briefly, one sentence."},
+                {"role": "system", "content": "You are a vision assistant. Describe the image in English, briefly, listing the main objects you actually see."},
                 {"role": "user", "content": instruction_en, "images": [base64.b64encode(image_jpeg).decode("ascii")]},
             ],
             "stream": False,
@@ -85,6 +85,42 @@ class Llm:
         r = httpx.post(self.url + "/api/chat", json=payload, timeout=self.timeout)
         r.raise_for_status()
         return (((r.json().get("message") or {}).get("content")) or "").strip()
+
+    def look(self, question_ru, image_jpeg):
+        """Анализ снимка камеры: вопрос пользователя → vision-модель → краткий ответ по-русски.
+
+        Для moondream (слабо знает русский) используется прежняя двухшаговая схема:
+        английское описание сцены → ответ текстовой моделью.
+        """
+        model = (self.vision_model or self.model or "").strip()
+        if not model:
+            return self.chat(question_ru, image_jpeg=image_jpeg)
+        if "moondream" in model.lower():
+            desc = self.describe_image("List the main objects visible in the photo, with their colors and positions, in two short sentences.", image_jpeg, max_tokens=128)
+            if desc:
+                return self.answer_about_image(question_ru, desc)
+            return self.chat(question_ru, image_jpeg=image_jpeg)
+        system = ("Ты — Ева, домашний голосовой помощник. Посмотри на фотографию с камеры и ответь на вопрос "
+                  "пользователя по-русски кратко, одним-двумя короткими предложениями, без списков, markdown и эмодзи. "
+                  "Перечисляй основные объекты, которые реально видно на снимке; если на фото нет того, о чём "
+                  "спрашивают, честно скажи, что этого не видно, и не придумывай.")
+        payload = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": question_ru, "images": [base64.b64encode(image_jpeg).decode("ascii")]},
+            ],
+            "stream": False,
+            "options": {"num_predict": 160, "temperature": 0.1},
+            "keep_alive": self.keep_alive,
+        }
+        r = httpx.post(self.url + "/api/chat", json=payload, timeout=self.timeout)
+        r.raise_for_status()
+        answer = (((r.json().get("message") or {}).get("content")) or "").strip()
+        answer = re.sub(r"^\s*[-*#]+\s*", "", answer, flags=re.M).strip()
+        if not answer:
+            answer = "Не получилось рассмотреть, что на снимке."
+        return answer
 
     def answer_about_image(self, question_ru, description_en):
         """Ответ пользователю по-русски на основе английского описания сцены."""

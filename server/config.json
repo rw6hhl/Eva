@@ -19,10 +19,13 @@
     "out_rate": 16000,
     "gain_percent": 380
   },
+  "bluetooth": {
+    "headphones": ""
+  },
   "ollama": {
     "url": "http://127.0.0.1:11434",
     "model": "qwen2.5:1.5b",
-    "vision_model": "moondream",
+    "vision_model": "qwen2.5vl:3b",
     "timeout_s": 240,
     "num_predict": 56,
     "temperature": 0.6,
@@ -75,5 +78,24 @@
     "noise_w_scale": 0.8,
     "gender": "female"
   },
-  "system_prompt": "Ты — Ева, голосовой помощник. Отвечай по-русски одним-двумя короткими предложениями, без списков, markdown и эмодзи. Если не знаешь — честно скажи."
+  "system_prompt": "Ты — Ева, голосовой помощник. Отвечай по-русски одним-двумя короткими предложениями, без списков, markdown и эмодзи. Если не знаешь — честно скажи.",
+  "modes": {
+    "politeness": {
+      "enabled": true
+    },
+    "reminder": {
+      "enabled": true,
+      "idle_minutes": 5
+    },
+    "voice_lock": {
+      "enabled": true
+    },
+    "multi_people": {
+      "enabled": false,
+      "allowed": []
+    }
+  },
+  "people": {
+    "current": "Владимир"
+  }
 }

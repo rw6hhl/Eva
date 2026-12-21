@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import random
 import re
 import threading
 import time
@@ -13,6 +14,7 @@ from .commands import SimpleCommands
 from .config import ROOT
 from .images import Images
 from .llm import Llm
+from .modes import CoughTrainer, PhraseBook, detect_sound_text, match_polite_text
 from .monitor import Monitor
 from .people import MAX_PEOPLE, People
 from .plugs import Plugs
@@ -46,6 +48,10 @@ class EvaCore:
         self.websearch = WebSearch(cfg)
         self.commands = SimpleCommands(cfg)
         self.monitor = Monitor()
+        self.phrases = PhraseBook()
+        self.cough_train = CoughTrainer(os.path.join(ROOT, "cough_train.json"))
+        self.cough_training = False
+        self.last_activity = time.time()
         self.plugs = Plugs(cfg)
         qc = cfg.get("qa", {})
         self.qa_enabled = bool(qc.get("enabled", True))
@@ -66,7 +72,16 @@ class EvaCore:
         self.people_store = people_store
         self.people = People(people_store)
         self._enroll_until = 0.0
+        self._enroll_for = ""
         self._current = ""
+        try:
+            pcfg = cfg.get("people")
+            if isinstance(pcfg, dict) and pcfg.get("current"):
+                saved = str(pcfg.get("current") or "")
+                if saved and self.people.find_by_name(saved) is not None:
+                    self._current = saved
+        except Exception:
+            self._current = ""
         self._greet_re = re.compile(
             r"^(?:здравствуй(?:те)?|привет|добрый (?:день|вечер)|доброе утро)[,\s]+(?:(?:это|я|меня зовут)\s+)?([а-яa-z][а-яa-z\-]{1,20})$"
         )
@@ -117,7 +132,19 @@ class EvaCore:
         self._image = None
         self._image_seq = 0
         self._see_re = re.compile(
-            r"(что (\u0442\u044b )?\u0432\u0438\u0434\u0438\u0448\u044c|\u0447\u0442\u043e \u043d\u0430 (\u0441\u0442\u043e\u043b\u0435|\u044d\u043a\u0440\u0430\u043d\u0435|\u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0435)|\u043f\u043e\u0441\u043c\u043e\u0442\u0440\u0438|\u043e\u043f\u0438\u0448\u0438|\u0447\u0442\u043e \u043f\u0435\u0440\u0435\u0434 \u0442\u043e\u0431\u043e\u0439|\u043a\u043e\u0433\u043e \u0432\u0438\u0434\u0438\u0448\u044c|\u0432\u0438\u0434\u0438\u0448\u044c \u043a\u0430\u043c\u0435\u0440\u043e\u0439)"
+            r"(что\s+(?:ты\s+)?(?:сейчас\s+)?видишь"
+            r"|что\s+(?:сейчас\s+)?видно"
+            r"|что\s+на\s+(?:столе|экране|картинке|камере|снимке|фото|кадре)"
+            r"|что\s+(?:перед\s+тобой|у\s+тебя\s+перед\s+глазами)"
+            r"|кого\s+(?:ты\s+)?видишь"
+            r"|видишь\s+камерой"
+            r"|посмотри\s+на\s+камеру"
+            r"|посмотри\s+в\s+камеру"
+            r"|посмотри,?\s+что\s+(?:ты\s+)?(?:видишь|видно)"
+            r"|опиши,?\s+что\s+(?:ты\s+)?(?:видишь|видно|на)"
+            r"|опиши"
+            r"|посмотри"
+            r")"
         )
         self.in_rate = int(cfg.get("audio", {}).get("in_rate", 16000))
         self.out_rate = int(cfg.get("audio", {}).get("out_rate", 16000))
@@ -180,6 +207,557 @@ class EvaCore:
         except Exception:
             log.exception("Не удалось сохранить %s.%s в config.json", section, key)
 
+    def _modes_cfg(self):
+        m = self.cfg.get("modes")
+        if not isinstance(m, dict):
+            m = {}
+            self.cfg["modes"] = m
+        return m
+
+    def modes_snapshot(self):
+        m = self._modes_cfg()
+        pol = m.get("politeness") if isinstance(m.get("politeness"), dict) else {}
+        rem = m.get("reminder") if isinstance(m.get("reminder"), dict) else {}
+        vl = m.get("voice_lock") if isinstance(m.get("voice_lock"), dict) else {}
+        mp = m.get("multi_people") if isinstance(m.get("multi_people"), dict) else {}
+        try:
+            idle_minutes = int(rem.get("idle_minutes", 10))
+        except (TypeError, ValueError):
+            idle_minutes = 10
+        idle_minutes = max(1, min(720, idle_minutes))
+        allowed = []
+        if isinstance(mp.get("allowed"), list):
+            for x in mp.get("allowed"):
+                nm = str(x).strip()
+                if nm and nm not in allowed:
+                    allowed.append(nm)
+        return {
+            "politeness": {"enabled": bool(pol.get("enabled", False))},
+            "reminder": {"enabled": bool(rem.get("enabled", False)), "idle_minutes": idle_minutes},
+            "voice_lock": {"enabled": bool(vl.get("enabled", True))},
+            "multi_people": {"enabled": bool(mp.get("enabled", False)), "allowed": allowed},
+        }
+
+    def set_modes(self, data):
+        """Обновляет настройки режимов и сохраняет их в config.json (раздел modes)."""
+        snap = self.modes_snapshot()
+        if isinstance(data, dict):
+            pol = data.get("politeness")
+            if isinstance(pol, dict) and "enabled" in pol:
+                snap["politeness"]["enabled"] = bool(pol.get("enabled"))
+            rem = data.get("reminder")
+            if isinstance(rem, dict):
+                if "enabled" in rem:
+                    snap["reminder"]["enabled"] = bool(rem.get("enabled"))
+                if "idle_minutes" in rem:
+                    try:
+                        snap["reminder"]["idle_minutes"] = max(1, min(720, int(rem.get("idle_minutes"))))
+                    except (TypeError, ValueError):
+                        pass
+            vl = data.get("voice_lock")
+            if isinstance(vl, dict) and "enabled" in vl:
+                snap["voice_lock"]["enabled"] = bool(vl.get("enabled"))
+            mp = data.get("multi_people")
+            if isinstance(mp, dict):
+                if "enabled" in mp:
+                    snap["multi_people"]["enabled"] = bool(mp.get("enabled"))
+                if isinstance(mp.get("allowed"), list):
+                    names = []
+                    for x in mp.get("allowed"):
+                        nm = str(x).strip()
+                        if nm and nm not in names:
+                            names.append(nm)
+                    snap["multi_people"]["allowed"] = names[:20]
+        self.cfg["modes"] = snap
+        try:
+            path = os.path.join(ROOT, "config.json")
+            with open(path, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            cfg["modes"] = snap
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+        except Exception:
+            log.exception("Не удалось сохранить режимы в config.json")
+        log.info("Режимы: вежливость=%s, напоминание=%s (%d мин), голосовой фильтр=%s, несколько человек=%s (%s)",
+                 snap["politeness"]["enabled"], snap["reminder"]["enabled"], snap["reminder"]["idle_minutes"],
+                 snap["voice_lock"]["enabled"], snap["multi_people"]["enabled"], ", ".join(snap["multi_people"]["allowed"]))
+        return snap
+
+    def mode_enabled(self, name):
+        return bool(self.modes_snapshot().get(name, {}).get("enabled"))
+
+    def train_sound(self, kind, seconds=4.0):
+        """Записывает образец кашля/чихания с микрофона ПК; на время записи приём звука приостановлен."""
+        self.cough_training = True
+        try:
+            return self.cough_train.train_from_mic(kind, seconds)
+        finally:
+            self.cough_training = False
+
+    def politeness_text_reply(self, text):
+        """Ответ на вежливую фразу («спасибо», «извините», «спокойной ночи»...) в режиме вежливости."""
+        if not self.mode_enabled("politeness"):
+            return None
+        if self.qa_enabled and self.qa.lookup(text) is not None:
+            return None
+        t = text or ""
+        has, rest = self.split_wake(t)
+        if has and rest.strip():
+            t = rest
+        kind = match_polite_text(t)
+        if kind:
+            reply = self.phrases.polite(kind)
+            if reply:
+                log.info("Режим вежливости: «%s» → %s", (text or "").strip(), reply)
+            return reply or None
+        skind = detect_sound_text(t)
+        if skind:
+            reply = self.phrases.event(skind)
+            if reply:
+                log.info("Режим вежливости: «%s» → %s", (text or "").strip(), reply)
+            return reply or None
+        return None
+
+    def polite_sound_text_event(self, text):
+        """Кашель/чихание, распознанные ASR как «апчхи», «кх» и т.п. → 'sneeze'|'cough'|None."""
+        if not self.mode_enabled("politeness"):
+            return None
+        t = text or ""
+        has, rest = self.split_wake(t)
+        if has and rest.strip():
+            t = rest
+        return detect_sound_text(t)
+
+    def sound_event_reply(self, kind, source="ESP32"):
+        """Ответ Евы на звуковое событие (кашель/чихание) в режиме вежливости."""
+        if kind not in ("cough", "sneeze"):
+            return None
+        if not self.mode_enabled("politeness"):
+            return None
+        reply = self.phrases.event(kind)
+        if not reply:
+            return None
+        label = "кашель" if kind == "cough" else "чихание"
+        eid = self.monitor.begin(source, "(" + label + ")", "(" + label + ")")
+        self.monitor.update(eid, status="thinking", stage="Режим вежливости")
+        self.monitor.finish(eid, reply, [])
+        self.last_activity = time.time()
+        log.info("Режим вежливости: %s → %s", label, reply)
+        return reply
+
+    def reminder_phrase(self, source="напоминание"):
+        """Фраза напоминания о себе для режима напоминания (пишется в монитор)."""
+        if not self.mode_enabled("reminder"):
+            return None
+        reply = self.phrases.reminder()
+        if not reply:
+            return None
+        eid = self.monitor.begin(source, "напоминание", "напоминание")
+        self.monitor.update(eid, status="thinking", stage="Режим напоминания")
+        self.monitor.finish(eid, reply, [])
+        self.last_activity = time.time()
+        return reply
+
+    # ---------- Управление компьютером: громкость, яркость, Bluetooth, параметры, «Пуск», поиск ----------
+
+    PC_VOLUME_STEP = 10
+    PC_BRIGHTNESS_STEP = 10
+
+    _SETTINGS_WORDS = (
+        ("update", ("обновлен", "windows update")),
+        ("defaultapps", ("по умолчанию",)),
+        ("bluetooth", ("блютуз", "блютус", "блюпуп", "bluetooth")),
+        ("wifi", ("вай фай", "вайфай", "wi fi", "wifi", "wi-fi", "беспроводн")),
+        ("display", ("экран", "диспле", "яркост", "разрешен", "монитор")),
+        ("sound", ("звук", "громкост", "динамик", "аудио", "наушник", "микрофон")),
+        ("camera", ("камер", "веб")),
+        ("network", ("сет", "интернет")),
+        ("apps", ("приложени", "программ")),
+        ("power", ("электропитан", "питани", "спящ")),
+        ("personalization", ("персонализац", "обои", "фон", "тема", "оформлен")),
+        ("privacy", ("приватност", "конфиденциальн")),
+        ("time", ("дат", "врем")),
+        ("language", ("язык", "раскладк")),
+        ("mouse", ("мыш", "тачпад")),
+        ("keyboard", ("клавиатур", "ввод")),
+        ("storage", ("хранилищ", "память", "диск")),
+        ("about", ("о системе", "о компьютере", "сведения")),
+        ("notifications", ("уведомлен",)),
+        ("startup", ("автозагрузк", "автозапуск")),
+        ("security", ("безопасност", "защитник", "антивирус")),
+        ("accounts", ("учетн", "учетка", "аккаунт")),
+        ("taskbar", ("панель задач",)),
+    )
+    _START_WORDS = (
+        ("documents", ("документ",)),
+        ("downloads", ("загрузк",)),
+        ("pictures", ("изображени", "картинк", "фотограф")),
+        ("music", ("музык",)),
+        ("videos", ("видео",)),
+        ("desktop", ("рабочий стол",)),
+        ("recycle", ("корзин",)),
+        ("control", ("панель управления",)),
+        ("computer", ("этот компьютер", "мой компьютер", "проводник")),
+        ("programs", ("программ", "приложени", "приложения")),
+        ("run", ("выполнить",)),
+        ("recent", ("недавн",)),
+        ("fonts", ("шрифт",)),
+        ("user", ("пользовател",)),
+        ("startup", ("автозагрузк",)),
+        ("network", ("сеть", "сетевое окружение")),
+    )
+
+    def _norm_pc_text(self, text):
+        t = (text or "").strip().lower().replace("ё", "е")
+        t = re.sub(r"[«»\"'`„“”()]", " ", t)
+        t = re.sub(r"[.,!?;:—–\-…]+", " ", t)
+        t = re.sub(r"\s+", " ", t).strip()
+        has, rest = self.split_wake(t)
+        if has and rest.strip():
+            t = rest
+        t = re.sub(r"^(?:алиса|алисе|алеса|елиса|ариса)\s+", "", t).strip()
+        return t
+
+    _NUM_PREFIXES = (
+        ("одиннадцат", 11), ("двенадцат", 12), ("тринадцат", 13), ("четырнадцат", 14),
+        ("пятнадцат", 15), ("шестнадцат", 16), ("семнадцат", 17), ("восемнадцат", 18),
+        ("девятнадцат", 19), ("двадцат", 20), ("тридцат", 30),
+        ("пятьдесят", 50), ("пятидесят", 50), ("шестьдесят", 60), ("шестидесят", 60),
+        ("семьдесят", 70), ("семидесят", 70), ("восемьдесят", 80), ("восьмидесят", 80),
+        ("девяност", 90), ("сорок", 40),
+        ("перв", 1), ("втор", 2), ("трет", 3), ("четверт", 4), ("пят", 5), ("шест", 6),
+        ("седьм", 7), ("восьм", 8), ("девят", 9), ("десят", 10),
+        ("один", 1), ("одн", 1), ("два", 2), ("две", 2), ("двух", 2), ("три", 3), ("трех", 3),
+        ("четыр", 4), ("семь", 7), ("семи", 7),
+    )
+
+    _NUM_EXACT = {
+        "сто": 100, "ста": 100, "сотня": 100, "сотни": 100, "сотый": 100, "сотая": 100,
+        "сотое": 100, "сотого": 100, "сотом": 100, "сотую": 100,
+    }
+
+    _NUM_STOP = {
+        "пожалуйста", "из", "списка", "непонятных", "непонятные", "непонятный", "непонятного",
+        "удали", "удалить", "убери", "убрать", "сотри", "стереть", "удалите", "убирай",
+        "вопрос", "вопросы", "номер", "номером", "по", "и", "а", "под",
+    }
+
+    def _ru_number_value(self, token):
+        """Числовое значение русского слова-числительного (один/первый/двадцать один) или цифры."""
+        if token.isdigit():
+            return int(token)
+        v = self._NUM_EXACT.get(token)
+        if v is not None:
+            return v
+        for pref, val in self._NUM_PREFIXES:
+            if token.startswith(pref):
+                return val
+        return None
+
+    def _delete_unknown_by_number(self, tn):
+        """Голосовое удаление непонятного вопроса по номеру: «удали вопрос номер один», «удали первый вопрос», «удали вопрос 3»."""
+        if not re.search(r"\b(?:удали|удалить|убери|убрать|сотри|стереть|удалите|убирай)\b", tn):
+            return None
+        if not re.search(r"вопрос|непонятн", tn):
+            return None
+        if re.search(r"\bвсе\b", tn):
+            n = len(self.unknown.list())
+            if n <= 0:
+                return "Список непонятных вопросов уже пуст."
+            self.unknown.clear()
+            return "Очистила список непонятных вопросов: удалено %d." % n
+        total = 0
+        found = False
+        for tok in tn.split():
+            if tok in self._NUM_STOP:
+                continue
+            v = self._ru_number_value(tok)
+            if v is not None:
+                total += v
+                found = True
+        if not found:
+            return "Назовите номер вопроса, например: «удали вопрос номер один» или «удали первый вопрос»."
+        items = self.unknown.list()
+        if not items:
+            return "Список непонятных вопросов пуст."
+        if total <= 0 or total > len(items):
+            return "Нет вопроса номер %d: в списке всего %d." % (total, len(items))
+        it = items[total - 1]
+        q = str(it.get("question") or "")
+        if len(q) > 80:
+            q = q[:77] + "…"
+        self.unknown.remove(it.get("id"))
+        return "Удалила вопрос номер %d: «%s»." % (total, q)
+
+    def _pc_reply(self, reply):
+        return {"reply": reply, "actions": [], "ignored": False}
+
+    def _pc_delayed(self, reply, fn, delay=2.0):
+        def _run():
+            time.sleep(delay)
+            try:
+                fn()
+            except Exception:
+                log.exception("Не удалось выполнить действие компьютера")
+        threading.Thread(target=_run, daemon=True).start()
+        return self._pc_reply(reply)
+
+    def _bt_hint(self):
+        bt = self.cfg.get("bluetooth")
+        if isinstance(bt, dict):
+            return str(bt.get("headphones") or "")
+        return ""
+
+    def _settings_topic(self, topic):
+        t = (topic or "").lower().replace("ё", "е")
+        for key, words in self._SETTINGS_WORDS:
+            for w in words:
+                if w in t:
+                    return key
+        return ""
+
+    def _start_section(self, target):
+        t = (target or "").lower().replace("ё", "е").strip()
+        if not t:
+            return ""
+        for key, words in self._START_WORDS:
+            for w in words:
+                if w in t:
+                    return key
+        return ""
+
+    def _pc_command(self, text):
+        """Голосовые команды управления компьютером (выполняются сразу, без нейросети)."""
+        t = self._norm_pc_text(text)
+        if not t:
+            return None
+        try:
+            from . import pc_ctl
+        except Exception:
+            log.exception("Модуль управления компьютером недоступен")
+            return None
+
+        # --- Bluetooth-наушники ---
+        bt_words = r"(?:блютуз|блютус|блюпуп|bluetooth|наушник\w*|наушн\w*|гарнитур\w*|headset|headphone\w*)"
+        if re.search(r"(?:отключи|отключить|выключи|выключить|разъедини|разъединить|отсоедини|отсоединить|разорви|разорвать|отруби)", t) and re.search(bt_words, t) and not re.search(r"(?:звук|громкост)", t):
+            try:
+                ok, msg = pc_ctl.bluetooth_disconnect(self._bt_hint())
+            except Exception as exc:
+                msg = "Не получилось отключить Bluetooth-наушники: %s." % exc
+            return self._pc_reply(msg)
+        if re.search(r"(?:подключи|подключить|включи|включить|соедини|соединить|подсоедини|присоедини|подключись|соединись)", t) and re.search(bt_words, t):
+            try:
+                ok, msg = pc_ctl.bluetooth_connect(self._bt_hint())
+            except Exception as exc:
+                msg = "Не получилось подключить Bluetooth-наушники: %s." % exc
+            return self._pc_reply(msg)
+
+        # --- Громкость ---
+        m = re.search(r"(?:громкость|звук)\s+(?:(?:на|до)\s+)?(\d{1,3})(?:\s*(?:%|процент\w*))?(?:\s|$)", t)
+        if m:
+            try:
+                val = pc_ctl.volume_set(min(100, int(m.group(1))))
+                return self._pc_reply("Громкость %d%%." % val)
+            except Exception as exc:
+                return self._pc_reply("Не получилось изменить громкость: %s." % exc)
+        if re.search(r"(?:^|\s)(?:выключи|отключи|убери|выключить|отключить)\s+(?:звук|громкость)(?:\s|$)|(?:^|\s)без\s+звука(?:\s|$)", t):
+            try:
+                pc_ctl.mute_set(True)
+                return self._pc_reply("Звук выключен.")
+            except Exception as exc:
+                return self._pc_reply("Не получилось выключить звук: %s." % exc)
+        if re.search(r"(?:^|\s)(?:включи|верни|включить)\s+(?:звук|громкость)(?:\s|$)|(?:^|\s)со\s+звуком(?:\s|$)", t):
+            try:
+                pc_ctl.mute_set(False)
+                return self._pc_reply("Звук включён.")
+            except Exception as exc:
+                return self._pc_reply("Не получилось включить звук: %s." % exc)
+        up_re = (r"(?:^|\s)(?:ева\s+)?(?:сделай\s+|сделать\s+|давай\s+|чуть\s+|немного\s+)?(?:по)?громче(?:\s|$)"
+                 r"|(?:^|\s)(?:прибавь|увеличь|добавь|подними|усиль)(?:\s+(?:немного|чуть|пожалуйста))*\s+(?:звук|громкост\w*)(?:\s|$)"
+                 r"|(?:^|\s)(?:звук|громкость)\s+(?:чуть\s+|немного\s+)?(?:по)?громче(?:\s|$)"
+                 r"|(?:^|\s)(?:звук|громкость)\s+(?:выше|сильнее|больше|побольше)(?:\s|$)")
+        down_re = (r"(?:^|\s)(?:ева\s+)?(?:сделай\s+|сделать\s+|давай\s+|чуть\s+|немного\s+)?(?:по)?тише(?:\s|$)"
+                   r"|(?:^|\s)(?:убавь|уменьши|сбавь|снизь|убери)(?:\s+(?:немного|чуть|пожалуйста))*\s+(?:звук|громкост\w*)(?:\s|$)"
+                   r"|(?:^|\s)(?:звук|громкость)\s+(?:чуть\s+|немного\s+)?(?:по)?тише(?:\s|$)"
+                   r"|(?:^|\s)(?:звук|громкость)\s+(?:ниже|слабее|меньше|поменьше)(?:\s|$)")
+        if re.search(up_re, t):
+            try:
+                cur, _ = pc_ctl.volume_get()
+                if cur >= 100:
+                    return self._pc_reply("Громкость уже максимальная — 100%.")
+                val = pc_ctl.volume_step(self.PC_VOLUME_STEP)
+                return self._pc_reply("Сделала громче. Громкость %d%%." % val)
+            except Exception as exc:
+                return self._pc_reply("Не получилось изменить громкость: %s." % exc)
+        if re.search(down_re, t):
+            try:
+                cur, _ = pc_ctl.volume_get()
+                if cur <= 0:
+                    return self._pc_reply("Громкость уже на минимуме — 0%.")
+                val = pc_ctl.volume_step(-self.PC_VOLUME_STEP)
+                return self._pc_reply("Сделала тише. Громкость %d%%." % val)
+            except Exception as exc:
+                return self._pc_reply("Не получилось изменить громкость: %s." % exc)
+        if re.search(r"(?:^|\s)(?:какая|какой|каков|каково)\s+(?:сейчас\s+)?(?:громкость|уровень\s+(?:громкости|звука))|(?:^|\s)(?:скажи|узнай)\s+(?:громкость|уровень\s+(?:громкости|звука))", t):
+            try:
+                val, muted = pc_ctl.volume_get()
+                return self._pc_reply("Громкость %d%%%s." % (val, " (звук выключен)" if muted else ""))
+            except Exception as exc:
+                return self._pc_reply("Не получилось узнать громкость: %s." % exc)
+
+        # --- Яркость ---
+        m = re.search(r"яркость\s+(?:(?:на|до)\s+)?(\d{1,3})(?:\s*(?:%|процент\w*))?(?:\s|$)", t)
+        if m:
+            try:
+                val = pc_ctl.brightness_set(min(100, int(m.group(1))))
+                return self._pc_reply("Яркость %d%%." % val)
+            except Exception as exc:
+                return self._pc_reply("Не получилось изменить яркость монитора: %s." % exc)
+        if re.search(r"(?:^|\s)(?:сделай\s+|давай\s+|чуть\s+|немного\s+)?(?:по)?ярче(?:\s|$)|(?:^|\s)(?:прибавь|увеличь|добавь|подними)\s+(?:яркость|экран)(?:\s|$)|(?:^|\s)яркость\s+(?:выше|ярче|сильнее|больше)(?:\s|$)", t):
+            try:
+                cur = pc_ctl.brightness_get()
+                if cur >= 100:
+                    return self._pc_reply("Яркость уже максимальная — 100%.")
+                val = pc_ctl.brightness_step(self.PC_BRIGHTNESS_STEP)
+                return self._pc_reply("Сделала ярче. Яркость %d%%." % val)
+            except Exception as exc:
+                return self._pc_reply("Не получилось изменить яркость монитора: %s." % exc)
+        if re.search(r"(?:^|\s)(?:сделай\s+|давай\s+|чуть\s+|немного\s+)?(?:по)?темнее(?:\s|$)|(?:^|\s)(?:убавь|уменьши|сбавь|снизь)\s+(?:яркость|экран)(?:\s|$)|(?:^|\s)яркость\s+(?:ниже|темнее|меньше)(?:\s|$)", t):
+            try:
+                cur = pc_ctl.brightness_get()
+                if cur <= 0:
+                    return self._pc_reply("Яркость уже на минимуме — 0%.")
+                val = pc_ctl.brightness_step(-self.PC_BRIGHTNESS_STEP)
+                return self._pc_reply("Сделала темнее. Яркость %d%%." % val)
+            except Exception as exc:
+                return self._pc_reply("Не получилось изменить яркость монитора: %s." % exc)
+        if re.search(r"(?:^|\s)(?:какая|какой|каков|каково)\s+(?:сейчас\s+)?яркость|(?:^|\s)(?:скажи|узнай)\s+(?:яркость|уровень\s+яркости)", t):
+            try:
+                return self._pc_reply("Яркость %d%%." % pc_ctl.brightness_get())
+            except Exception as exc:
+                return self._pc_reply("Не получилось узнать яркость монитора: %s." % exc)
+
+        # --- Окна, программы, панель задач ---
+        if re.fullmatch(r"(?:закрой|закрыть|закрой-ка)\s+(?:активное\s+|текущее\s+)?окно(?:\s+пожалуйста)?", t):
+            try:
+                ok, title = pc_ctl.close_foreground_window()
+            except Exception as exc:
+                ok, title = False, str(exc)
+            if ok:
+                return self._pc_reply("Закрываю окно «%s»." % title)
+            return self._pc_reply("Не могу закрыть окно: %s." % title)
+        if re.fullmatch(r"(?:сверни|свернуть|минимизируй)\s+(?:все\s+)?окна(?:\s+пожалуйста)?|покажи\s+рабочий\s+стол|свернуть\s+всё", t):
+            pc_ctl.show_desktop()
+            return self._pc_reply("Сворачиваю все окна.")
+        if re.fullmatch(r"(?:сверни|свернуть|минимизируй)\s+(?:окно|его|это)(?:\s+пожалуйста)?", t):
+            title = pc_ctl.minimize_foreground()
+            return self._pc_reply(("Сворачиваю окно «%s»." % title) if title else "Активное окно не найдено.")
+        if re.fullmatch(r"(?:разверни|развернуть|максимизируй)\s+(?:окно|его|это)(?:\s+пожалуйста)?", t):
+            title = pc_ctl.maximize_foreground()
+            return self._pc_reply(("Разворачиваю окно «%s»." % title) if title else "Активное окно не найдено.")
+        m = re.match(r"(?:переключись\s+на|активируй|открой\s+окно|покажи\s+окно)\s+(.+)$", t)
+        if m:
+            title = pc_ctl.activate_window(m.group(1).strip())
+            return self._pc_reply(("Переключаюсь на окно «%s»." % title) if title else "Окно не найдено.")
+        m = re.match(r"(?:закрой|закрыть|закройте|закрывай|закрой-ка)\s+(.+)$", t)
+        if m:
+            target = m.group(1).strip()
+            try:
+                closed = pc_ctl.close_windows(target)
+            except Exception:
+                log.exception("Ошибка закрытия окна %r", target)
+                closed = []
+            if closed:
+                return self._pc_reply("Закрываю: %s." % ", ".join("«%s»" % x for x in closed[:4]))
+            return self._pc_reply("Не нашла открытых окон «%s»." % target)
+        if re.search(r"(?:открой|открыть|запусти|покажи|вызови)\s+диспетчер\s+устройств", t):
+            pc_ctl.open_device_manager()
+            return self._pc_reply("Открываю диспетчер устройств.")
+        if re.search(r"(?:открой|открыть|запусти|покажи|вызови)\s+(?:диспетчер\s+задач|диспетчер)", t):
+            pc_ctl.open_task_manager()
+            return self._pc_reply("Открываю диспетчер задач.")
+        if re.search(r"(?:открой|открыть|покажи|показать|запусти)\s+(?:устройств\w*|подключенн\w*\s+устройств\w*)", t):
+            pc_ctl.open_settings("bluetooth")
+            return self._pc_reply("Открываю параметры: Bluetooth и другие устройства.")
+        if re.search(r"(?:добавь|закрепи|прикрепи|вынеси|поставь|положи|верни)", t) and re.search(r"панел\w*\s+задач", t) and re.search(r"громкост|регулятор|микшер", t):
+            try:
+                ok, msg = pc_ctl.add_volume_icon_to_taskbar()
+            except Exception as exc:
+                ok, msg = False, "Не получилось добавить иконку громкости: %s." % exc
+            return self._pc_reply(msg)
+
+        # --- Питание и блокировка ---
+        if re.fullmatch(r"(?:заблокируй|заблокировать|запри|блокировка|заблокируй-ка)(?:\s+(?:компьютер|пк|экран))?(?:\s+пожалуйста)?", t):
+            try:
+                pc_ctl.lock_workstation()
+                return self._pc_reply("Блокирую компьютер.")
+            except Exception as exc:
+                return self._pc_reply("Не получилось заблокировать компьютер: %s." % exc)
+        if re.fullmatch(r"(?:спящий режим|режим сна|переведи в сон|переведи в спящий режим|перейди в спящий режим|усни|засни|спать|сон)(?:\s+пожалуйста)?", t):
+            return self._pc_delayed("Перевожу компьютер в спящий режим.", pc_ctl.sleep_pc, 1.5)
+        if re.fullmatch(r"(?:перезагрузить|перезагрузка|перезагрузи|ребутни|ребутнуть)(?:\s+(?:компьютер|пк|систему))?(?:\s+пожалуйста)?", t) or re.fullmatch(r"перезагрузка (?:компьютера|пк|системы)", t):
+            return self._pc_delayed("Перезагружаю компьютер.", pc_ctl.restart_pc, 2.5)
+        if re.fullmatch(r"(?:выключи|отключи|выключить|отключить|заверши работу)\s+(?:компьютер|пк|систему)(?:\s+пожалуйста)?", t) or re.fullmatch(r"(?:выключение|отключение)\s+(?:компьютера|пк|системы)", t):
+            return self._pc_delayed("Выключаю компьютер. До встречи!", pc_ctl.shutdown_pc, 2.5)
+
+        # --- Параметры Windows ---
+        m = re.match(r"(?:открой|открыть|покажи|показать|запусти|выведи|открывай|зайди в|перейди в)\s+(?:раздел\s+|окно\s+|вкладку\s+)?(?:параметр\w*|настройк\w*)(?:\s+(?:windows|виндовс|системы|пк|компьютера))?(?:\s+(.+))?$", t)
+        if m:
+            topic = (m.group(1) or "").strip()
+            page = self._settings_topic(topic) if topic else ""
+            try:
+                title = pc_ctl.open_settings(page)
+                return self._pc_reply("Открываю параметры: %s." % title)
+            except Exception as exc:
+                return self._pc_reply("Не получилось открыть параметры: %s." % exc)
+
+        # --- Поиск Windows ---
+        m = re.match(r"(?:найди|поищи|поиск)\s+(?:в\s+)?(?:пуске|меню пуск|поиске windows)\s+(.+)$", t)
+        if m:
+            q = m.group(1).strip()
+            try:
+                pc_ctl.open_windows_search(q)
+                return self._pc_reply("Открываю поиск Windows: %s." % q)
+            except Exception as exc:
+                return self._pc_reply("Не получилось открыть поиск Windows: %s." % exc)
+        if re.fullmatch(r"(?:открой|открыть|покажи|показать|запусти|вызови|открывай)\s+(?:поиск|поиск windows|строку поиска)(?:\s+windows)?(?:\s+пожалуйста)?", t):
+            try:
+                pc_ctl.open_windows_search("")
+                return self._pc_reply("Открываю поиск Windows.")
+            except Exception as exc:
+                return self._pc_reply("Не получилось открыть поиск Windows: %s." % exc)
+
+        # --- Поиск в браузере ---
+        m = re.match(r"(?:найди|поищи|поиск|поискать|открой|загугли|погугли)\s+в\s+(браузере|яндексе|гугле|yandex|google)\s+(.+)$", t)
+        if m:
+            where = m.group(1)
+            q = m.group(2).strip()
+            engine = "google" if where in ("гугле", "google") else "yandex"
+            try:
+                pc_ctl.open_browser_search(q, engine)
+                return self._pc_reply("Ищу в браузере: %s." % q)
+            except Exception as exc:
+                return self._pc_reply("Не получилось открыть поиск в браузере: %s." % exc)
+
+        # --- Меню «Пуск» ---
+        if re.fullmatch(r"(?:открой|открыть|покажи|показать|нажми|открывай|вызови)(?:\s+(?:кнопку|меню))?\s+(?:пуск|меню пуск|кнопка пуск)(?:\s+пожалуйста)?", t):
+            try:
+                pc_ctl.open_start_menu()
+                return self._pc_reply("Открываю меню «Пуск».")
+            except Exception as exc:
+                return self._pc_reply("Не получилось открыть меню «Пуск»: %s." % exc)
+        m = re.match(r"(?:открой|открыть|покажи|показать|запусти|выведи|открывай|зайди в|перейди в)\s+(?:раздел\s+|папку\s+|окно\s+|вкладку\s+)?(?:из\s+)?(?:кнопк\w*\s+пуск\s+)?(.+)$", t)
+        if m:
+            target = m.group(1).strip()
+            sec = self._start_section(target)
+            if sec:
+                try:
+                    title = pc_ctl.open_start_section(sec)
+                    return self._pc_reply("Открываю: %s." % title)
+                except Exception as exc:
+                    return self._pc_reply("Не получилось открыть «%s»: %s" % (target, exc))
+        return None
+
     def set_voice(self, gender, voice=None):
         """Переключает голос на лету (Silero: общий torch-объект модели, меняется только speaker)."""
         if (self.cfg["tts"].get("engine") or "").strip().lower() != "silero":
@@ -223,11 +801,34 @@ class EvaCore:
         return time.monotonic() < self._enroll_until
 
     def enroll_start(self, seconds=60):
+        self._enroll_for = ""
         self._enroll_until = time.monotonic() + float(seconds)
         return "Давайте знакомиться! Меня зовут Ева. А как зовут вас?"
 
     def enroll_cancel(self):
         self._enroll_until = 0.0
+        self._enroll_for = ""
+
+    def enroll_voice_start(self, seconds=30):
+        """Голосовая команда «запиши мой голос»: запоминает голос текущего человека."""
+        if not self._current:
+            return "Сначала скажите, как вас зовут: например, «Ева, здравствуй, я Владимир»."
+        self._enroll_until = time.monotonic() + float(seconds)
+        self._enroll_for = "current"
+        return "Хорошо, %s! Скажите, пожалуйста, любую фразу, например: «Это мой голос»." % self._current
+
+    def enroll_current_voice(self, pcm, sample_rate=16000):
+        """Сохраняет голосовой отпечаток текущего человека (после команды «запиши мой голос»)."""
+        self._enroll_until = 0.0
+        self._enroll_for = ""
+        nm = self._current or ""
+        p = self.people.find_by_name(nm) if nm else None
+        if p is None:
+            return False, "Не поняла, чей голос записывать. Скажите: «Ева, здравствуй, я ваше имя»."
+        ok, err = self.people.add_voice(p["id"], pcm, sample_rate)
+        if not ok:
+            return False, "Голос не удалось разобрать: %s. Попробуйте ещё раз." % (err or "слишком тихо")
+        return True, "Голос записан, %s! Теперь я узнаю ваш голос." % p["name"]
 
     def extract_name(self, text):
         t = (text or "").strip().lower().replace("ё", "е")
@@ -254,15 +855,68 @@ class EvaCore:
         ok, err = self.people.add_voice(p["id"], pcm, sample_rate)
         self._enroll_until = 0.0
         self._current = nm
+        self._save_current()
         if not ok:
             return True, "Приятно познакомиться, %s! Имя записала, но голос не удалось разобрать." % nm
         return True, "Приятно познакомиться, %s! Я запомнила и ваше имя, и ваш голос." % nm
 
+    def _save_current(self):
+        try:
+            self._save_config_value("people", "current", self._current or "")
+        except Exception:
+            log.exception("Не удалось сохранить текущего человека")
+
     def identify_speaker(self, pcm, sample_rate=16000):
         name, dist = self.people.identify(pcm, sample_rate)
         if name:
-            self._current = name
+            snap = self.modes_snapshot()
+            single_lock = bool((snap.get("voice_lock") or {}).get("enabled")) and not bool((snap.get("multi_people") or {}).get("enabled"))
+            if not single_lock:
+                # при голосовом фильтре говорим только с текущим человеком — сам он не меняется
+                self._current = name
+                self._save_current()
         return name
+
+    def current_person_name(self):
+        return self._current or ""
+
+    def restore_current(self, name):
+        self._current = name or ""
+
+    def _voiced_people(self):
+        return {p["name"] for p in self.people.list() if p.get("has_voice")}
+
+    def speaker_allowed(self, who, cur_before=None):
+        """Голосовой фильтр: можно ли выполнять команду от этого говорящего.
+
+        voice_lock — говорить может только текущий человек; multi_people — любой из выбранных
+        в режиме нескольких человек (оба режима работают только для людей с записанным голосом).
+        """
+        snap = self.modes_snapshot()
+        voiced = self._voiced_people()
+        mp = snap.get("multi_people") or {}
+        vl = snap.get("voice_lock") or {}
+        allowed = set()
+        if mp.get("enabled"):
+            allowed = {a for a in (mp.get("allowed") or []) if a in voiced}
+        elif vl.get("enabled"):
+            cur = cur_before if cur_before is not None else self._current
+            if cur:
+                allowed = {cur} & voiced
+        if not allowed:
+            return True, ""
+        if who and who in allowed:
+            return True, ""
+        return False, ("чужой голос" if who else "голос не распознан")
+
+    def note_voice_rejected(self, text, who, reason, source="ESP32"):
+        label = reason or "чужой голос"
+        if who:
+            label = "%s (%s)" % (label, who)
+        eid = self.monitor.begin(source, text, text)
+        self.monitor.finish(eid, reply="", actions=[], ignored=True)
+        self.monitor.update(eid, stage="Пропущен: " + label)
+        log.info("Голосовой фильтр: пропущен запрос %r (%s)", text, label)
 
     def parse_greeting(self, text):
         t = (text or "").strip().lower().replace("ё", "е")
@@ -278,6 +932,7 @@ class EvaCore:
         if p is None:
             return None
         self._current = p["name"]
+        self._save_current()
         return p["name"]
 
     def set_current_person(self, name):
@@ -285,6 +940,7 @@ class EvaCore:
         if p is None:
             return False
         self._current = p["name"]
+        self._save_current()
         return True
 
     def people_remove(self, pid):
@@ -292,6 +948,7 @@ class EvaCore:
         if p is not None and self.people.remove(pid):
             if self._current and self._current.lower() == p.get("name", "").lower():
                 self._current = ""
+                self._save_current()
             return True
         return False
 
@@ -303,20 +960,25 @@ class EvaCore:
             self._current = p["name"]
         return True, None
 
+    WAKE_ONLY_PHRASES = (
+        "Слушаю.",
+        "Я здесь.",
+        "Что хотите?",
+        "Да, слушаю.",
+        "Привет, я вас слушаю.",
+        "Да-да, я тут.",
+        "Я на связи, говорите.",
+        "Слушаю вас.",
+        "Да, я здесь.",
+    )
+
+    def wake_ack_reply(self):
+        """Короткий отклик, когда позвали просто по имени («Ева»)."""
+        return random.choice(self.WAKE_ONLY_PHRASES)
+
     def personalize(self, reply):
-        cur = self._current
-        if not cur or not reply:
-            return reply
-        first = reply.split("!", 1)
-        if len(first) == 2 and first[0].strip().lower() in ("здравствуйте", "здравствуй", "привет", "добрый день", "доброе утро", "добрый вечер"):
-            return "%s, %s!%s" % (first[0].strip(), cur, first[1])
-        low = reply.strip().lower()
-        if low.startswith(("здравствуйте", "здравствуй", "привет", "приятно познакомиться", cur.lower())):
-            return reply
-        body = reply
-        if body[:1].isupper() and (len(body) < 2 or not body[1].isupper()):
-            body = body[0].lower() + body[1:]
-        return "%s, %s" % (cur, body)
+        """Имя человека к озвучиваемым ответам не добавляется."""
+        return reply
 
     def save_answer(self, question, answer):
         """Сохраняет правильный ответ на заданный вопрос: обновляет словарь или добавляет новую запись, убирает вопрос из непонятных."""
@@ -382,19 +1044,31 @@ class EvaCore:
         raw = (text or "").strip()
         if not raw:
             return {"reply": "", "actions": [], "ignored": True}
+        self.last_activity = time.time()
         monitor_raw = (raw_text or raw).strip()
+        called_by_name = False
         if wake_required:
             has_wake, rest = self.split_wake(raw)
             if not has_wake:
                 return {"reply": "", "actions": [], "ignored": True}
             text = rest
-            if not text:
-                eid = self.monitor.begin(source, monitor_raw, "")
-                self.monitor.update(eid, status="done", stage="\u0417\u0430\u043f\u0440\u043e\u0441 \u0432\u044b\u043f\u043e\u043b\u043d\u0435\u043d", reply=self.ack_wake)
-                self.monitor.finish(eid, self.ack_wake)
-                return {"reply": self.ack_wake, "actions": [], "ignored": False}
+            called_by_name = True
         else:
-            text = raw
+            has_wake, rest = self.split_wake(raw)
+            if has_wake:
+                called_by_name = True
+                text = rest
+            else:
+                text = raw
+            if not called_by_name and raw_text and self.split_wake(raw_text or "")[0]:
+                called_by_name = True
+        if not text.strip():
+            # просто назвали имя «Ева» — короткий отклик (без префикса и паузы)
+            phrase = self.wake_ack_reply()
+            eid = self.monitor.begin(source, monitor_raw, monitor_raw)
+            self.monitor.update(eid, status="done", stage="Готова слушать", reply=phrase)
+            self.monitor.finish(eid, phrase)
+            return {"reply": phrase, "actions": [], "ignored": False, "wake_only": True}
         eid = self.monitor.begin(source, monitor_raw, text)
         self.monitor.update(eid, status="thinking", stage="\u0418\u0434\u0451\u0442 \u043f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u043a\u0430 \u043e\u0442\u0432\u0435\u0442\u0430")
         try:
@@ -405,6 +1079,13 @@ class EvaCore:
         out.setdefault("ignored", False)
         if out.get("reply") and not out.get("ignored"):
             out["reply"] = self.personalize(out["reply"])
+            if called_by_name and not out.get("wake_only"):
+                body = out["reply"]
+                if body[:1].isupper() and (len(body) < 2 or not body[1].isupper()):
+                    body = body[0].lower() + body[1:]
+                out["reply"] = "Ева, " + body
+                out["voice_prefix"] = "Ева,"
+                out["voice_pause_s"] = 2.0
         if not out.get("ignored") and not out.get("donno") and out.get("reply"):
             unanswered = out.get("llm") and (self._is_uncertain(out["reply"]) or not (out.get("reply") or "").strip())
             if unanswered:
@@ -454,10 +1135,22 @@ class EvaCore:
             self.ui_click = {"id": btn_id, "name": bname, "seq": self.ui_click_seq,
                              "token": str(time.time()), "time": time.strftime("%H:%M:%S")}
             return {"reply": "Нажимаю кнопку «%s»." % bname, "actions": [], "ignored": False}
+        tn = self._norm_pc_text(text)
+        if re.fullmatch(r"(?:запиши|запомни|сохрани|зарегистрируй)\s+(?:мой|мою)?\s*голос(?:\s+пожалуйста)?", tn):
+            return {"reply": self.enroll_voice_start(), "actions": [], "ignored": False}
+        de = self._delete_unknown_by_number(tn)
+        if de is not None:
+            return {"reply": de, "actions": [], "ignored": False}
+        pol = self.politeness_text_reply(text)
+        if pol:
+            return {"reply": pol, "actions": [], "ignored": False}
         res = self.commands.handle(text)
         if res is not None:
             reply, actions = res
             return {"reply": reply, "actions": actions, "ignored": False}
+        pc = self._pc_command(text)
+        if pc is not None:
+            return pc
         if self.weather.enabled:
             w = self.weather.answer(text)
             if w:
@@ -501,6 +1194,8 @@ class EvaCore:
         return {"reply": reply, "actions": [], "ignored": False, "llm": True}
 
     UI_SECTIONS = (
+        ("режимы", "p-modes", "", "Режимы"),
+        ("режим", "p-modes", "", "Режимы"),
         ("монитор запросов", "p-monitor", "", "Монитор запросов"),
         ("монитор вывода текстовых запросов", "p-monitor", "", "Монитор запросов"),
         ("монитор", "p-monitor", "", "Монитор запросов"),
@@ -670,12 +1365,13 @@ class EvaCore:
             return "\u041d\u0435 \u043f\u043e\u043b\u0443\u0447\u0438\u043b\u043e\u0441\u044c \u043f\u043e\u0441\u043c\u043e\u0442\u0440\u0435\u0442\u044c: %s." % (err or "\u043d\u0435\u0442 \u043a\u0430\u0434\u0440\u0430")
         if not self.llm.vision_model:
             return "\u041a\u0430\u043c\u0435\u0440\u0430 \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442, \u043d\u043e \u0432 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430\u0445 \u043d\u0435 \u0432\u044b\u0431\u0440\u0430\u043d\u0430 \u043c\u043e\u0434\u0435\u043b\u044c \u0437\u0440\u0435\u043d\u0438\u044f."
+        try:
+            shown = self.images.prepare_jpeg(jpeg, 360)
+        except Exception:
+            shown = jpeg
+        self.set_image(jpeg=shown, title="Снимок камеры", query=text or "")
         with self._lock:
-            if self.llm.vision_model:
-                desc_en = self.llm.describe_image("Describe briefly what is visible in the photo.", jpeg)
-                if desc_en:
-                    return self.llm.answer_about_image(text, desc_en)
-            return self.llm.chat(text, image_jpeg=jpeg)
+            return self.llm.look(text, jpeg)
 
     def show_photo_links(self, query):
         topic = (query or "").strip(" ?!.,;:")
