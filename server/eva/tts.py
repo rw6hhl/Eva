@@ -6,7 +6,7 @@ from piper_tts import PiperVoice
 from piper_tts.config import SynthesisConfig
 
 from .numerals import replace_dates, replace_numbers, replace_ordinal_digits
-from .speech_rules import apply_speech_rules
+from .speech_rules import apply_speech_rules, apply_stress
 
 log = logging.getLogger("eva.tts")
 
@@ -48,13 +48,14 @@ def clean_for_speech(text):
 
 
 def prepare_ru_text(text):
-    """Подготовка русского куска: ESP32, орфоэпические нормы, даты, порядковые, числа словами (Silero не читает цифры)."""
-    text = text.replace("ESP32", "эс-пэ тридцать два").replace("ESP-32", "эс-пэ тридцать два")
+    """Подготовка русского текста к синтезу: орфоэпия → ударения (словарь+ruaccent) → числа/даты."""
+    if not text:
+        return text
     text = apply_speech_rules(text)
+    text = apply_stress(text)
     text = replace_dates(text)
     text = replace_ordinal_digits(text)
     text = replace_numbers(text)
-    text = re.sub(r"\s+", " ", text).strip()
     return text
 
 

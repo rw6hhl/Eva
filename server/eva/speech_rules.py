@@ -19,6 +19,8 @@
 Замены записываются так, как слово должно звучать: синтезатор читает написанное.
 """
 
+import json
+import os
 import re
 
 # «чн» → [шн]: только целые слова/основы, где норма словаря — [шн]
@@ -95,6 +97,56 @@ def _keep_case(orig, repl):
     if orig[:1].isupper():
         return repl[:1].upper() + repl[1:]
     return repl
+
+
+def _load_stress_dict():
+    """Словарь ударений проекта (формат ruaccent: «связи»: «св+язи»). Запасной — без ruaccent."""
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stress_dict.json")
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _mark_to_stress(text):
+    """«св+язи» → «свя́зи»: маркер ruaccent (+ перед ударной гласной) → комбинируемое ударение."""
+    out = []
+    i = 0
+    while i < len(text):
+        if text[i] == "+" and i + 1 < len(text) and text[i + 1] in "аеёиоуыэюяАЕЁИОУЫЭЮЯ":
+            out.append("\u0301")
+            out.append(text[i + 1])
+            i += 2
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def apply_stress(text):
+    """Расстановка ударений: словарь проекта (принудительно) + ruaccent, если установлен."""
+    if not text:
+        return text
+    d = _load_stress_dict()
+    if not d:
+        return text
+    try:
+        from ruaccent import RUAccent
+        acc = RUAccent()
+        acc.load(omograph_model_size="turbo3.1", use_dictionary=True, custom_dict=d, device="CPU")
+        marked = acc.process_all(text)
+        return _mark_to_stress(marked)
+    except Exception:
+        pass
+    out = []
+    for word in text.split():
+        key = word.strip(".,;:!?\"'()[]{}«»…").lower()
+        if key in d:
+            out.append(_mark_to_stress(d[key]))
+        else:
+            out.append(word)
+    return " ".join(out)
 
 
 def apply_speech_rules(text):
