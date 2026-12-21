@@ -1707,7 +1707,7 @@ class EvaCore:
             out["reply"] = self.personalize(out["reply"])
             if self.night_mode_enabled() and not out.get("voice_applied"):
                 out["reply"] = self._night_short(out["reply"])
-            if called_by_name and not out.get("wake_only") and not out.get("voice_applied"):
+            if called_by_name and not out.get("wake_only") and not out.get("voice_applied") and not out.get("vision"):
                 body = out["reply"]
                 if body[:1].isupper() and (len(body) < 2 or not body[1].isupper()):
                     body = body[0].lower() + body[1:]
@@ -1924,7 +1924,7 @@ class EvaCore:
         if mw2:
             return self.show_web_search(mw2.group(1))
         if self._see_re.search(text.lower().replace("\u0451", "\u0435")):
-            return {"reply": self.see(text), "actions": [], "ignored": False}
+            return {"reply": self.see(text), "actions": [], "ignored": False, "vision": True}
         m = self._image_re.match(text)
         if m:
             q = m.group(1).strip(" ?!.,")
