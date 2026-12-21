@@ -245,7 +245,7 @@
       <div class="hint">Слово пробуждения распознаётся сервером по тексту речи (GigaAM). На плате прошивка не меняется. После смены скажите новое слово — «Ева» должна отозваться «Слушаю».</div>
     </section>
     <section style="margin-top:14px">
-      <h2>Люди (до 10)</h2>
+      <h2>Человек</h2>
       <div class="row">
         <button class="primary" id="pl-enroll">Знакомство с Евой</button>
         <button id="pl-enroll-voice">Записать голос текущего</button>
@@ -256,12 +256,19 @@
         <button id="pl-add">Добавить имя</button>
       </div>
       <table class="simple">
-        <thead><tr><th>Имя</th><th>Голос</th><th>Текущий</th><th></th></tr></thead>
-        <tbody id="pl-body"><tr><td colspan="4" class="hint">Людей пока нет.</td></tr></tbody>
+        <thead><tr><th>Имя</th><th>Обучение голосом</th><th>Текущий</th><th></th></tr></thead>
+        <tbody id="pl-body"><tr><td colspan="4" class="hint">Пока никого нет. Нажмите «Знакомство с Евой».</td></tr></tbody>
       </table>
+      <div class="row" style="margin-top:8px">
+        <label class="mode-switch" title="Ева выполняет команды только от голоса текущего человека; чужие голоса, радио, телевизор и телефон игнорируются">
+          <input type="checkbox" id="pl-voice-lock"> <b>Фильтр голоса включён</b>
+        </label>
+        <span class="mode-tag" id="pl-voice-lock-tag">выключен</span>
+        <span class="hint">Тот же режим, что «Слушать только текущего человека» в разделе «Режимы».</span>
+      </div>
       <div class="reply" id="pl-msg"></div>
       <div class="reply" id="pl-voice-progress" style="color:#9fc0ff"></div>
-      <div class="hint">Переключение голосом: «Ева, здравствуй, я Владимир» или «Ева, здравствуй, я Ольга» — Ева ответит «Здравствуйте, Владимир!» и дальше будет добавлять имя текущего человека в ответы. Обученные люди узнаются по голосу. Порог распознавания: <span id="pl-thr">—</span>.</div>
+      <div class="hint">Переключение голосом: «Ева, здравствуй, я Владимир» или «Ева, здравствуй, я Ольга» — Ева ответит «Здравствуйте, Владимир!» и дальше будет добавлять имя текущего человека в ответы. Напротив имени отмечено «✓ Ева прошла обучение голосом» — такой человек узнаётся по голосу. Порог распознавания: <span id="pl-thr">—</span>.</div>
     </section>
   </div>
 
@@ -1431,13 +1438,17 @@ function renderModes(m, people, vf) {
   if (tp) { tp.textContent = pol ? "включён" : "выключен"; tp.classList.toggle("on", pol); }
   if (tr) { tr.textContent = rem ? "включён" : "выключен"; tr.classList.toggle("on", rem); }
   if (tv) { tv.textContent = vl ? "включён" : "выключен"; tv.classList.toggle("on", vl); }
+  const pvl = document.getElementById("pl-voice-lock");
+  const pvlt = document.getElementById("pl-voice-lock-tag");
+  if (pvl) pvl.checked = vl;
+  if (pvlt) { pvlt.textContent = vl ? "включён" : "выключен"; pvlt.classList.toggle("on", vl); }
   if (tm) { tm.textContent = mp ? "включён" : "выключен"; tm.classList.toggle("on", mp); }
   if (ts) { ts.textContent = sl ? "включён" : "выключен"; ts.classList.toggle("on", sl); }
   if (tn) { tn.textContent = nm ? "включён" : "выключен"; tn.classList.toggle("on", nm); }
   const box = document.getElementById("multi-people-list");
   if (box) {
     if (!ppl.length) {
-      box.innerHTML = '<span class="hint">Людей пока нет — добавьте их в разделе «Люди».</span>';
+      box.innerHTML = '<span class="hint">Людей пока нет — добавьте их в разделе «Человек» (вкладка «Голос и пробуждение»).</span>';
     } else {
       box.innerHTML = ppl.map(function(p) {
         const has = !!p.has_voice;
@@ -1602,11 +1613,16 @@ function renderPeople(pl) {
   const cur = pl.current || "";
   const list = pl.people || [];
   if (!list.length) {
-    body.innerHTML = '<tr><td colspan="4" class="hint">Людей пока нет. Нажмите «Знакомство с Евой».</td></tr>';
+    body.innerHTML = '<tr><td colspan="4" class="hint">Пока никого нет. Нажмите «Знакомство с Евой».</td></tr>';
   } else {
-    body.innerHTML = list.map(p => "<tr><td><b>" + esc(p.name) + "</b></td><td>" + (p.has_voice ? '<span class="ok">да</span>' : '<span class="hint">нет</span>') + "</td>" +
-      "<td>" + (p.name === cur ? '<span class="ok">текущий</span>' : "") + "</td>" +
-      "<td style='white-space:nowrap'><button data-pl-cur='" + esc(p.name) + "'>Выбрать</button> <button data-pl-del='" + esc(p.id) + "'>Удалить</button></td></tr>").join("");
+    body.innerHTML = list.map(p => {
+      const trained = p.has_voice
+        ? ('<span class="ok">Ева прошла обучение голосом</span>' + (p.samples ? ' <span class="hint">(образцов: ' + esc(p.samples) + ')</span>' : ''))
+        : '<span class="hint">не обучена — скажите «Ева, запиши мой голос»</span>';
+      return "<tr><td><b>" + esc(p.name) + "</b>" + (p.has_voice ? ' <span class="ok" title="Ева прошла обучение голосом этого человека">✓</span>' : '') + "</td><td>" + trained + "</td>" +
+        "<td>" + (p.name === cur ? '<span class="ok">текущий</span>' : "") + "</td>" +
+        "<td style='white-space:nowrap'><button data-pl-cur='" + esc(p.name) + "'>Выбрать</button> <button data-pl-del='" + esc(p.id) + "'>Удалить</button></td></tr>";
+    }).join("");
     body.querySelectorAll("[data-pl-cur]").forEach(b => b.addEventListener("click", async () => {
       const d = await getJSON("/api/people/current", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({name: b.dataset.plCur})});
       document.getElementById("pl-msg").textContent = d.ok ? ("Текущий человек: " + d.current) : ("Ошибка: " + (d.error || ""));
@@ -1655,6 +1671,30 @@ document.getElementById("vl-thr-auto").addEventListener("click", async () => {
     window.__modesSig = null;
     refresh();
   } catch (e) { msg.textContent = "Ошибка: " + e; }
+});
+
+document.getElementById("pl-voice-lock").addEventListener("change", async () => {
+  const cb = document.getElementById("pl-voice-lock");
+  const msg = document.getElementById("pl-msg");
+  const want = cb.checked;
+  cb.disabled = true;
+  try {
+    const d = await getJSON("/api/modes", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({voice_lock: {enabled: want}})});
+    if (d.ok) {
+      msg.textContent = want
+        ? "Фильтр голоса включён: Ева слушает только голос текущего человека."
+        : "Фильтр голоса выключен: Ева отвечает на любую речь.";
+      window.__modesSig = null;
+    } else {
+      cb.checked = !want;
+      msg.textContent = "Ошибка: " + (d.error || "не сохранено");
+    }
+  } catch (e) {
+    cb.checked = !want;
+    msg.textContent = "Ошибка: " + e;
+  }
+  cb.disabled = false;
+  refresh();
 });
 
 document.getElementById("pl-enroll-voice").addEventListener("click", async () => {
