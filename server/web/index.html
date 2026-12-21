@@ -120,6 +120,7 @@
   <button class="tab" data-panel="p-unknown">Непонятные вопросы и команды</button>
   <button class="tab" data-panel="p-plugs">Умные розетки</button>
   <button class="tab" data-panel="p-text">Проверка текстом</button>
+  <button class="tab" data-panel="p-urls">URL для ответов</button>
   <button class="tab" data-panel="p-modes">Режимы</button>
   <button class="tab" data-panel="p-desc">Описание программы</button>
 </nav>
@@ -384,6 +385,25 @@
       </div>
       <div class="reply" id="reply">Ответ появится здесь.</div>
       <div class="hint">Тот же путь, что и голосом, только текст вводится здесь; в мониторе источник будет «веб-панель».</div>
+    </section>
+  </div>
+
+  <div class="panel" id="p-urls" style="margin-top:14px">
+    <section>
+      <h2>URL для ответов</h2>
+      <div class="hint">Адреса сайтов, с которых Ева берёт ответы на вопросы. Перечислите адреса через запятую или каждый с новой строки. Когда встроенные команды и словарь не дали ответа, Ева загружает эти страницы, разбивает текст на абзацы, находит самый подходящий к вопросу и отвечает им с указанием источника (ссылки — в «Мониторе вывода текстовых запросов» на главном экране). Если указать адрес с <code>{query}</code> — например, <code>https://ru.wikipedia.org/w/index.php?search={query}</code> — Ева подставит в него текст вопроса, получится поиск по сайту. Кнопка «Проверить адреса» покажет, какая страница открылась и сколько на ней текста. Хранение: <code>answer_urls.json</code> в папке <code>server</code>.</div>
+      <div class="row" style="margin-top:8px">
+        <textarea id="urls-text" placeholder="https://example.ru/faq, https://site.ru/help; https://site2.ru/search?q={query}" style="min-height:90px"></textarea>
+      </div>
+      <div class="row">
+        <button class="primary" id="urls-save">Сохранить</button>
+        <button id="urls-check">Проверить адреса</button>
+        <button id="urls-clear">Очистить</button>
+        <span class="hint" id="urls-count"></span>
+      </div>
+      <div class="reply" id="urls-msg"></div>
+      <div id="urls-check-res" class="hint" style="margin-top:6px"></div>
+      <div class="hint" style="margin-top:8px">Голосом: «Ева, какие сайты для ответов», «добавь сайт для ответов example.ru/faq», «удали сайт для ответов example.ru», «очисти сайты для ответов»; перейти в раздел — «Ева, перейди в URL для ответов».</div>
     </section>
   </div>
 
@@ -964,6 +984,74 @@ document.getElementById("ca-clear").addEventListener("click", async () => {
   refresh();
 });
 
+function renderAnswerUrls(au) {
+  const ta = document.getElementById("urls-text");
+  const cnt = document.getElementById("urls-count");
+  if (!ta) return;
+  const urls = (au && au.urls) || [];
+  if (cnt) cnt.textContent = "Сохранено адресов: " + urls.length + " (максимум " + ((au && au.max) || 30) + ")";
+  if (window.__urlsEdited) return;
+  if (document.activeElement === ta) return;
+  const s = urls.join(", ");
+  if (ta.value !== s) ta.value = s;
+}
+
+document.getElementById("urls-text").addEventListener("input", () => { window.__urlsEdited = true; });
+
+document.getElementById("urls-save").addEventListener("click", async () => {
+  const msg = document.getElementById("urls-msg");
+  const ta = document.getElementById("urls-text");
+  try {
+    const d = await getJSON("/api/answer_urls", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text: ta.value})});
+    if (d.ok) {
+      window.__urlsEdited = false;
+      let t = "Сохранено адресов: " + (d.urls || []).length + ".";
+      if (d.errors && d.errors.length) t += " Замечания: " + d.errors.join("; ") + ".";
+      msg.textContent = t;
+      ta.value = (d.urls || []).join(", ");
+      refresh();
+    } else {
+      msg.textContent = "Ошибка: " + (d.error || "не сохранено");
+    }
+  } catch (e) { msg.textContent = "Ошибка: " + e; }
+});
+
+document.getElementById("urls-check").addEventListener("click", async () => {
+  const msg = document.getElementById("urls-msg");
+  const res = document.getElementById("urls-check-res");
+  res.textContent = "Проверяю адреса…";
+  msg.textContent = "";
+  try {
+    const d = await getJSON("/api/answer_urls/check", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+    const list = d.results || [];
+    if (!list.length) { res.textContent = "Список адресов пуст — сначала сохраните адреса."; return; }
+    res.innerHTML = list.map(r => {
+      const ok = r.ok ? "✓" : "✗";
+      let tail;
+      if (r.ok && r.title === "шаблон поиска по сайту") tail = "шаблон поиска — подставит вопрос при запросе";
+      else if (r.ok) tail = "«" + (r.title || "без заголовка") + "», символов текста: " + (r.chars || 0);
+      else tail = (r.error || "ошибка");
+      return "<div>" + ok + " " + esc(r.url) + " — " + esc(tail) + "</div>";
+    }).join("");
+    msg.textContent = "Проверено адресов: " + list.length + ".";
+  } catch (e) { res.textContent = ""; msg.textContent = "Ошибка: " + e; }
+});
+
+document.getElementById("urls-clear").addEventListener("click", async () => {
+  const msg = document.getElementById("urls-msg");
+  const ta = document.getElementById("urls-text");
+  try {
+    const d = await getJSON("/api/answer_urls/clear", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+    if (d.ok) {
+      ta.value = "";
+      window.__urlsEdited = false;
+      document.getElementById("urls-check-res").textContent = "";
+      msg.textContent = "Список адресов очищен.";
+      refresh();
+    }
+  } catch (e) { msg.textContent = "Ошибка: " + e; }
+});
+
 function renderQa(items) {
   const body = document.getElementById("qa-body");
   if (window.__qaEdited) return;
@@ -1052,6 +1140,7 @@ async function refresh() {
     renderUnknown(s.unknown);
     fillCaTypes(s.command_action_types);
     renderCommandActions(s.command_actions, s.command_action_types);
+    renderAnswerUrls(s.answer_urls);
     renderVoice(s.voice_settings);
     renderPeople(s.people);
     renderVoiceMode(s);

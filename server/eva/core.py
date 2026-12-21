@@ -5,11 +5,13 @@ import random
 import re
 import threading
 import time
+import urllib.parse
 
 import numpy as np
 from scipy.signal import resample_poly
 
 from .actions_store import ACTION_TYPES, CommandActions
+from .answer_urls import AnswerUrls, parse_urls
 from .asr import Asr
 from .commands import SimpleCommands
 from .config import ROOT
@@ -47,6 +49,12 @@ class EvaCore:
         self.weather = Weather(cfg)
         self.images = Images(cfg)
         self.websearch = WebSearch(cfg)
+        au_cfg = cfg.get("answer_urls") or {}
+        au_store = au_cfg.get("store", "answer_urls.json") if isinstance(au_cfg, dict) else "answer_urls.json"
+        if not os.path.isabs(au_store):
+            au_store = os.path.join(ROOT, au_store)
+        self.answer_urls_path = au_store
+        self.answer_urls = AnswerUrls(au_store)
         self.commands = SimpleCommands(cfg)
         self.monitor = Monitor()
         self.phrases = PhraseBook()
@@ -1878,6 +1886,9 @@ class EvaCore:
         de = self._delete_unknown_by_number(tn)
         if de is not None:
             return {"reply": de, "actions": [], "ignored": False}
+        auc = self._answer_urls_command(tn)
+        if auc is not None:
+            return auc
         pol = self.politeness_text_reply(text)
         if pol:
             return {"reply": pol, "actions": [], "ignored": False}
@@ -1926,6 +1937,9 @@ class EvaCore:
                     return {"reply": "Показываю видео: %s." % (vtitle or q2), "actions": [], "ignored": False}
                 return {"reply": "Видео по запросу «%s» не нашлось." % q2, "actions": [], "ignored": False}
             return self.show_image(q)
+        au = self.answer_from_urls(text)
+        if au is not None:
+            return au
         with self._lock:
             reply = self.llm.chat(text)
         return {"reply": reply, "actions": [], "ignored": False, "llm": True}
@@ -1952,6 +1966,12 @@ class EvaCore:
         ("умные розетки", "p-plugs", "", "Умные розетки"),
         ("розетки", "p-plugs", "", "Умные розетки"),
         ("проверка текстом", "p-text", "", "Проверка текстом"),
+        ("url для ответов", "p-urls", "", "URL для ответов"),
+        ("урл для ответов", "p-urls", "", "URL для ответов"),
+        ("ю ар эл для ответов", "p-urls", "", "URL для ответов"),
+        ("адреса для ответов", "p-urls", "", "URL для ответов"),
+        ("сайты для ответов", "p-urls", "", "URL для ответов"),
+        ("сайт для ответов", "p-urls", "", "URL для ответов"),
         ("описание программы", "p-desc", "", "Описание программы"),
         ("описание", "p-desc", "", "Описание программы"),
         ("громкость", "", "fold-vol", "Громкость"),
@@ -2028,6 +2048,13 @@ class EvaCore:
         ("сохранить", "qa-save", "Сохранить"),
         ("новая запись", "qa-reset", "Новая запись"),
         ("применить словарь", "qa-apply", "Применить"),
+        ("сохранить url для ответов", "urls-save", "Сохранить"),
+        ("сохранить адреса для ответов", "urls-save", "Сохранить"),
+        ("проверить адреса для ответов", "urls-check", "Проверить адреса"),
+        ("проверить url для ответов", "urls-check", "Проверить адреса"),
+        ("проверить адреса", "urls-check", "Проверить адреса"),
+        ("очистить адреса для ответов", "urls-clear", "Очистить"),
+        ("очистить url для ответов", "urls-clear", "Очистить"),
     )
 
     def _parse_ui_click(self, text):
@@ -2124,6 +2151,90 @@ class EvaCore:
             "links": links,
             "topic": topic,
         }
+
+    @staticmethod
+    def _url_from_spoken(raw):
+        """Превращает произнесённый адрес в строку URL: «пример точка ру слэш faq» → «пример.ру/faq»."""
+        s = (raw or "").strip().lower().replace("ё", "е").replace("пожалуйста", " ")
+        s = re.sub(r"(https?)\s+(?:двоеточие|:)\s*(?:слэш|слеш|/)\s*(?:слэш|слеш|/)", r"\1://", s)
+        s = re.sub(r"\bточка\b", ".", s)
+        s = re.sub(r"\bдвоеточие\b", ":", s)
+        s = re.sub(r"\b(?:слэш|слеш)\b", "/", s)
+        s = re.sub(r"\bдефис\b", "-", s)
+        return re.sub(r"\s+", "", s)
+
+    def _answer_urls_command(self, tn):
+        """Голосовые команды «URL для ответов»: список, добавление, удаление, очистка."""
+        t = (tn or "").strip()
+        if not t:
+            return None
+        if not re.search(r"для\s+ответ(?:ов|а)\b", t):
+            return None
+        au = getattr(self, "answer_urls", None)
+        if au is None:
+            return None
+        urls = au.list()
+        if re.fullmatch(
+            r"(?:какие|какой|покажи|назови|перечисли|дай|выведи|список|какие\s+есть)\s+"
+            r"(?:у\s+тебя\s+|сейчас\s+)?"
+            r"(?:сайты|сайтов|сайт|адреса|адресов|адрес|url|урл|ссылки|ссылок|список)"
+            r"(?:\s+для\s+ответов)?(?:\s+есть)?",
+            t,
+        ) and re.search(r"для\s+ответ(?:ов|а)", t):
+            if not urls:
+                return {"reply": "Список URL для ответов пуст — добавьте адреса в разделе «URL для ответов».", "actions": [], "ignored": False}
+            return {"reply": "Для ответов указано сайтов: %d — %s." % (len(urls), "; ".join(urls[:8]) + (" …" if len(urls) > 8 else "")),
+                    "actions": [], "ignored": False}
+        if re.fullmatch(r"(?:очисти|очистить|удали|удалить|убери|убрать|сотри|стереть)\s+(?:все\s+)?(?:сайты|адреса|url|урл|ссылки)\s+для\s+ответ(?:ов|а)", t):
+            au.clear()
+            return {"reply": "Очистила список URL для ответов.", "actions": [], "ignored": False}
+        m = re.match(r"(?:удали|удалить|убери|убрать|сотри|стереть)\s+(?:сайт|адрес|url|урл|ссылку)\s+для\s+ответ(?:ов|а)\s+(.+)$", t)
+        if m:
+            frag = self._url_from_spoken(m.group(1))
+            removed = au.remove_url(frag)
+            if removed:
+                return {"reply": "Удалила из URL для ответов: %s." % "; ".join(removed), "actions": [], "ignored": False}
+            return {"reply": "Такого адреса в списке URL для ответов нет.", "actions": [], "ignored": False}
+        m = re.match(r"(?:добавь|добавить|запомни|запиши|внеси)\s+(?:сайт|адрес|url|урл|ссылку)\s+для\s+ответ(?:ов|а)\s+(.+)$", t)
+        if m:
+            raw = self._url_from_spoken(m.group(1))
+            parsed, errs = parse_urls(raw)
+            if not parsed:
+                return {"reply": "Не разобрала адрес. Скажите, например: «добавь сайт для ответов example.ru/faq», или впишите адреса в разделе «URL для ответов».",
+                        "actions": [], "ignored": False}
+            all_urls, errs = au.add_urls(parsed[0])
+            return {"reply": "Добавила сайт для ответов: %s. Всего адресов: %d." % (parsed[0], len(all_urls)),
+                    "actions": [], "ignored": False}
+        return None
+
+    def answer_from_urls(self, text):
+        """«URL для ответов»: ищет ответ на вопрос на сохранённых сайтах (перед нейросетью)."""
+        au = getattr(self, "answer_urls", None)
+        if au is None or not au.list():
+            return None
+        try:
+            res = au.answer(text)
+        except Exception:
+            log.exception("Ошибка поиска по URL для ответов")
+            return None
+        if not res or not res.get("ok"):
+            if res and res.get("error") == "страницы недоступны":
+                log.info("URL для ответов: %s", res.get("reply"))
+            return None
+        url = res.get("url") or ""
+        host = urllib.parse.urlparse(url).netloc or url
+        title = (res.get("title") or "").strip()
+        snippet = (res.get("snippet") or "").strip()
+        reply = "Нашла на сайте %s: %s" % (host, snippet)
+        links = [{"title": title or host, "url": url, "page": "", "snippet": snippet[:200]}]
+        for p in (res.get("pages") or []):
+            if p.get("url") and p["url"] != url and p.get("ok"):
+                links.append({"title": p.get("title") or p["url"], "url": p["url"], "page": "", "snippet": ""})
+        with self._lock:
+            self._links_seq += 1
+            self._links = {"seq": self._links_seq, "topic": (text or "")[:120], "links": links, "time": time.strftime("%H:%M:%S")}
+        log.info("Ответ с сайта %s на вопрос %r: %s", host, (text or "")[:80], snippet[:120])
+        return {"reply": reply, "actions": [], "ignored": False, "links": links, "topic": (text or "")[:120], "answer_url": url}
 
     def show_web_search(self, query):
         topic = (query or "").strip(" ?!.,;:")

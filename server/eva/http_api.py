@@ -77,6 +77,7 @@ class WebApp:
             "unknown": self.core.unknown.list() if getattr(self.core, "unknown_enabled", True) else [],
             "command_actions": self.core.command_actions.list(),
             "command_action_types": ACTION_TYPES,
+            "answer_urls": {"urls": self.core.answer_urls.list(), "updated": getattr(self.core.answer_urls, "updated", ""), "max": 30},
             "people": self.core.people_snapshot(),
             "ui": getattr(self.core, "ui_target", None),
             "ui_click": getattr(self.core, "ui_click", None),
@@ -312,6 +313,26 @@ class _Handler(BaseHTTPRequestHandler):
             elif path == "/api/command_actions/clear":
                 app.core.command_actions.clear()
                 self._send_json(200, {"ok": True, "items": []})
+            elif path == "/api/answer_urls":
+                if body.get("urls") is not None:
+                    urls_in = body.get("urls") or []
+                    if isinstance(urls_in, str):
+                        urls_in = [urls_in]
+                    text_in = ", ".join(str(x) for x in urls_in)
+                else:
+                    text_in = str(body.get("text") or "")
+                ok, urls, errors = app.core.answer_urls.set_from_text(text_in)
+                self._send_json(200, {"ok": ok, "urls": urls, "errors": errors})
+            elif path == "/api/answer_urls/clear":
+                app.core.answer_urls.clear()
+                self._send_json(200, {"ok": True, "urls": []})
+            elif path == "/api/answer_urls/check":
+                results = []
+                for u in app.core.answer_urls.list():
+                    okc, res = app.core.answer_urls.check(u)
+                    results.append({"url": u, "ok": okc, "title": res.get("title", ""), "chars": res.get("chars", 0),
+                                    "error": res.get("error", ""), "status": res.get("status", 0)})
+                self._send_json(200, {"ok": True, "results": results})
             elif path == "/api/voice_filter/threshold":
                 if body.get("reset"):
                     v = app.core.voice_threshold_reset()
